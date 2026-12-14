@@ -1,13 +1,15 @@
 // scripts/simulateStream.js
 import 'dotenv/config';
 import fetch from 'node-fetch';
+import { validOrganizationId } from '../src/auth/event-organization.js';
 
 const API_BASE = process.env.API_BASE_URL || 'http://localhost:3000/api/v1/events';
 const API_KEY = process.env.API_KEY;
+const organizationId = process.env.EVENT_ORGANIZATION_ID;
 const INTERVAL_MS = Number(process.env.STREAM_INTERVAL_MS || 3000);
 
-if (!API_KEY) {
-  console.error('Set API_KEY env var to stream events');
+if (!API_KEY || !validOrganizationId(organizationId)) {
+  console.error('Set API_KEY and EVENT_ORGANIZATION_ID to stream test events');
   process.exit(1);
 }
 
@@ -145,6 +147,7 @@ async function sendEvent () {
     asset:            { asset_id: asset, plant_id: 'PLT-01' },
     event:            { type: event_type, severity },
     data,
+    metadata: { organization_id: organizationId, test: true },
   };
 
   try {

@@ -5,6 +5,7 @@
 // -----------------------------------------------------------------------------
 import Stripe from 'stripe';
 import pool from '../db/index.js';
+import { validOrganizationId } from '../auth/event-organization.js';
 
 // Catalogo de productos (Stripe Sandbox). Clave = id corto de la tool.
 export const TOOL_PRODUCTS = Object.freeze({
@@ -94,31 +95,44 @@ async function onCheckoutCompleted (session) {
   const organizationId = session.metadata?.organization_id;
   const tools = (session.metadata?.tools || '').split(',').map((t) => t.trim()).filter(Boolean);
   const subscriptionId = idOf(session.subscription);
-  if (!organizationId || tools.length === 0 || !subscriptionId) {
+  if (!validOrganizationId(organizationId) || tools.length === 0 || !subscriptionId) {
     console.warn('[billing] checkout.session.completed sin metadata/suscripcion; se ignora', session.id);
     return;
   }
-  const subscription = await stripe().subscriptions.retrieve(subscriptionId);
-  const end = periodEnd(subscription);
-  const customerId = idOf(session.customer) || idOf(subscription.customer);
-
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+  if (session.payment_status !== 'paid') return;
+  await withSubscriptionLock(subscriptionId, async client => {
+    const subscription = await stripe().subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] });
+    const end = periodEnd(subscription);
+    if (subscription.metadata?.organization_id !== organizationId || currentBillingStatus(subscription) !== 'active' || !end) return;
+    const customerId = idOf(session.customer) || idOf(subscription.customer);
     for (const tool of tools) {
+      if (!Object.hasOwn(TOOL_PRODUCTS, tool)) continue;
       await client.query(
         `INSERT INTO subscriptions
-           (organization_id, tool_name, stripe_customer_id, stripe_subscription_id, status, current_period_end, updated_at)
-         VALUES ($1, $2, $3, $4, 'active', $5, NOW())
+           (organization_id, tool_name, stripe_customer_id, stripe_subscription_id, status, current_period_end, stripe_subscription_created, updated_at)
+         VALUES ($1, $2, $3, $4, 'active', $5, $6, NOW())
          ON CONFLICT (organization_id, tool_name) DO UPDATE SET
            stripe_customer_id     = EXCLUDED.stripe_customer_id,
            stripe_subscription_id = EXCLUDED.stripe_subscription_id,
            status                 = 'active',
            current_period_end     = EXCLUDED.current_period_end,
-           updated_at             = NOW()`,
-        [organizationId, tool, customerId, subscriptionId, end]
+           stripe_subscription_created = EXCLUDED.stripe_subscription_created,
+           updated_at             = NOW()
+         WHERE subscriptions.organization_id = $1
+           AND (subscriptions.stripe_subscription_created IS NULL
+             OR subscriptions.stripe_subscription_created <= EXCLUDED.stripe_subscription_created)`,
+        [organizationId, tool, customerId, subscriptionId, end, subscription.created]
       );
     }
+  });
+}
+
+async function withSubscriptionLock (subscriptionId, apply) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subscriptionId]);
+    await apply(client);
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -128,34 +142,39 @@ async function onCheckoutCompleted (session) {
   }
 }
 
-async function onInvoicePaid (invoice) {
-  const subscriptionId = invoiceSubscriptionId(invoice);
-  if (!subscriptionId) return;
-  const subscription = await stripe().subscriptions.retrieve(subscriptionId);
-  await pool.query(
-    `UPDATE subscriptions
-        SET status = 'active', current_period_end = $2, updated_at = NOW()
-      WHERE stripe_subscription_id = $1`,
-    [subscriptionId, periodEnd(subscription)]
-  );
+export function currentBillingStatus (subscription) {
+  if (subscription.status !== 'active') return subscription.status;
+  if (subscription.latest_invoice?.status === 'paid') return 'active';
+  return subscription.latest_invoice?.attempted ? 'past_due' : null;
 }
 
-async function onSubscriptionDeleted (subscription) {
-  await pool.query(
-    `UPDATE subscriptions SET status = 'canceled', updated_at = NOW()
-      WHERE stripe_subscription_id = $1`,
-    [subscription.id]
-  );
+async function reconcileSubscription (subscriptionId) {
+  if (!subscriptionId) return;
+  await withSubscriptionLock(subscriptionId, async client => {
+    // Stripe can deliver webhooks out of order. Resolve the current subscription
+    // and latest invoice inside the lock before changing the entitlement.
+    const subscription = await stripe().subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] });
+    const organizationId = subscription.metadata?.organization_id;
+    const status = currentBillingStatus(subscription);
+    if (!validOrganizationId(organizationId) || !status) return;
+    await client.query(
+      `UPDATE subscriptions SET status = $3, current_period_end = $4, updated_at = NOW()
+        WHERE organization_id = $1 AND stripe_subscription_id = $2`,
+      [organizationId, subscriptionId, status, periodEnd(subscription)]
+    );
+  });
 }
 
 export async function handleStripeEvent (event) {
   switch (event.type) {
     case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded':
       return onCheckoutCompleted(event.data.object);
     case 'invoice.paid':
-      return onInvoicePaid(event.data.object);
+    case 'invoice.payment_failed':
+      return reconcileSubscription(invoiceSubscriptionId(event.data.object));
     case 'customer.subscription.deleted':
-      return onSubscriptionDeleted(event.data.object);
+      return reconcileSubscription(event.data.object.id);
     default:
       return undefined;
   }

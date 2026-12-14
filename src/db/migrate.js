@@ -19,6 +19,7 @@ const STATEMENTS = [
   // La ingesta la copia a esta columna; la consola filtra por ella.
   "ALTER TABLE industrial_events ADD COLUMN IF NOT EXISTS organization_id TEXT",
   "CREATE INDEX IF NOT EXISTS idx_industrial_events_org_seq ON industrial_events (organization_id, seq DESC)",
+  "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS organization_id TEXT",
   `CREATE TABLE IF NOT EXISTS connector_state (
      connector_id TEXT NOT NULL,
      pull_id      TEXT NOT NULL,
@@ -42,6 +43,7 @@ const STATEMENTS = [
    )`,
   // ON CONFLICT (organization_id, tool_name) del webhook necesita este indice.
   "CREATE UNIQUE INDEX IF NOT EXISTS uq_subscriptions_org_tool ON subscriptions (organization_id, tool_name)",
+  "ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS stripe_subscription_created BIGINT",
   "CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_subscription_id ON subscriptions (stripe_subscription_id)",
   // La consola pregunta en cada request que tools tiene activas una organizacion.
   "CREATE INDEX IF NOT EXISTS idx_subscriptions_org_status ON subscriptions (organization_id, status)",
@@ -51,7 +53,7 @@ const STATEMENTS = [
 // viejos, su fallo no debe abortar el resto de la migracion. Sin el, la ingesta
 // sigue funcionando pero NO es idempotente a nivel de base (se detecta abajo).
 const UNIQUE_EVENT_ID =
-  "CREATE UNIQUE INDEX IF NOT EXISTS uq_industrial_events_event_id ON industrial_events (event_id)";
+  "CREATE UNIQUE INDEX IF NOT EXISTS uq_industrial_events_org_event ON industrial_events (organization_id, event_id); DROP INDEX IF EXISTS uq_industrial_events_event_id";
 
 // Espera a que la base responda antes de migrar (reintentos con backoff corto).
 // Evita: (a) detectar mal las capacidades por un blip transitorio al arrancar, y
@@ -140,7 +142,7 @@ async function detectCapabilities() {
 
   try {
     const idx = await pool.query(
-      "SELECT 1 FROM pg_indexes WHERE tablename = 'industrial_events' AND indexname = 'uq_industrial_events_event_id'",
+      "SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'industrial_events' AND indexname = 'uq_industrial_events_org_event'",
     );
     capabilities.hasEventIdUnique = idx.rowCount > 0;
   } catch (err) {

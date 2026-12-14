@@ -39,6 +39,8 @@ tags: [comunicacion, PRODUCT_SPEC_UPDATED]
      Formato:  - [YYYY-MM-DD] (quién) qué cambió en el payload/condición y por qué -->
 - [2026-06-28] (auto) nota inicial generada desde communication-rules.json.
 
+- [2026-12-14] (codex) El CORE exige `metadata.organization_id` en `PRODUCT_SPEC_UPDATED` y rechaza una organización distinta a la de la credencial.
+
 ## Flujo de trabajo
 1. `npm run rama:comm manage_product_specs__collect_quality_measurements` (crea/cambia a la rama `comm/manage_product_specs__collect_quality_measurements`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitácora.

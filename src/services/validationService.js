@@ -10,7 +10,7 @@ addFormats(ajv);
 
 const eventSchema = {
   type: 'object',
-  required: ['event_id', 'timestamp', 'platform_version', 'module', 'asset', 'event'],
+  required: ['event_id', 'timestamp', 'platform_version', 'module', 'asset', 'event', 'metadata'],
   properties: {
     event_id: { type: 'string', minLength: 1 },
     timestamp: { type: 'string', format: 'date-time' },
@@ -48,7 +48,11 @@ const eventSchema = {
       additionalProperties: false
     },
     data: { type: 'object' },
-    metadata: { type: 'object' },
+    metadata: {
+      type: 'object',
+      required: ['organization_id'],
+      properties: { organization_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' } }
+    },
     correlation_id: { type: 'string', nullable: true },
     causation_id: { type: 'string', nullable: true }
   },

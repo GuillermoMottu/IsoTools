@@ -38,6 +38,7 @@ function inputEvent (data = {}, asset = { asset_id: 'LINE-2', plant_id: 'plant_0
     module: { id: 'collect_quality_measurements', version: '1.0.0' },
     asset,
     event: { type: 'MEASUREMENTS_CAPTURED', category: 'quality', severity: 'low' },
+    metadata: { organization_id: 'org-fixture' },
     data
   };
 }
@@ -53,7 +54,8 @@ function wrapAsIesEvent (produced, parent) {
     module: { id: meta.id, version: meta.version },
     asset: produced.asset || parent.asset,
     event: { type: ev.type, category: ev.category, severity: ev.severity },
-    data: produced.data || {}
+    data: produced.data || {},
+    metadata: parent.metadata
   };
 }
 

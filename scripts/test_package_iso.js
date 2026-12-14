@@ -14,6 +14,7 @@ import { randomUUID } from 'crypto';
 
 const BASE = process.env.API_BASE_URL || 'http://localhost:3000';
 const KEY = process.env.API_KEY || '';
+const organizationId = process.env.EVENT_ORGANIZATION_ID;
 const scenario = process.argv[2] || 'measurements';
 
 // Cada escenario simula la SALIDA de una tool (como si ya hubiera corrido),
@@ -62,7 +63,7 @@ function buildEvent (s) {
     asset: s.asset,
     event: { type: s.type, category: s.category, severity: s.severity },
     data: s.data,
-    metadata: { notes: `simulación ${scenario}` }
+    metadata: { organization_id: organizationId, test: true, notes: `simulación ${scenario}` }
   };
 }
 
@@ -72,8 +73,8 @@ async function main () {
     console.error(`Escenario desconocido: "${scenario}". Opciones: ${Object.keys(SCENARIOS).join(', ')}`);
     process.exit(1);
   }
-  if (!KEY) {
-    console.error('Falta API_KEY. Ej: API_KEY=tu-key node scripts/test_package_iso.js');
+  if (!KEY || !organizationId) {
+    console.error('Configura API_KEY y EVENT_ORGANIZATION_ID para la simulación');
     process.exit(1);
   }
 

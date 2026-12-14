@@ -121,3 +121,6 @@ Registro cronológico de cambios significativos en el vault. Una línea por even
 - Cierra el pendiente anotado en la entrada anterior. `tools.json`: `produces` de `inspect_product_quality` y `consumes` de `collect_quality_measurements` (también en el meta del handler nativo). Regla nueva `rule-vision-007` (`always`).
 - Efecto: `cqm` recibe el evento por `/events/subscriptions/collect_quality_measurements` y `/events/chain` muestra la arista. En producción el bus delega (cqm federada con subdominio); en local sin URL corre el stub nativo.
 - La forma de `data` queda `[POR DEFINIR]` en [[comunicaciones/inspect_product_quality__collect_quality_measurements]] hasta tener un evento real.
+
+## [2026-12-14] Identidad de empresa obligatoria en el CORE
+- La API coteja `metadata.organization_id` contra la credencial del cliente. El bus conserva la organización y la idempotencia se aplica por empresa. Enlaza los cambios de `PRODUCT_SPEC_UPDATED` y `MEASUREMENT_BATCH`. Ver [contrato y corte](../docs/ORGANIZACIONES_EVENTOS.md).

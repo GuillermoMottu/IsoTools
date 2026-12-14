@@ -73,6 +73,8 @@ Invariantes que ya se pueden afirmar:
 - [2026-12-05] (auto) nota inicial generada desde communication-rules.json.
 - [2026-12-05] (Carlos) Se declara el contrato: `MEASUREMENT_BATCH` en `produces` de `inspect_product_quality` y en `consumes` de `collect_quality_measurements` (tools.json y meta del handler nativo), más la regla `rule-vision-007`. Con eso `cqm` ya lo recibe por `/events/subscriptions/collect_quality_measurements` y `/events/chain` muestra la arista. En producción el bus **delega** (cqm es federada con subdominio); en local sin URL corre el stub nativo, que responde con su `MEASUREMENTS_CAPTURED` de simulación. La forma exacta de `data` queda `[POR DEFINIR]` hasta tener un evento real del servicio.
 
+- [2026-12-14] (codex) El CORE exige `metadata.organization_id` en `MEASUREMENT_BATCH`; los hijos nativos conservan la organización del lote.
+
 ## Flujo de trabajo
 1. `npm run rama:comm inspect_product_quality__collect_quality_measurements` (crea/cambia a la rama `comm/inspect_product_quality__collect_quality_measurements`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitácora.

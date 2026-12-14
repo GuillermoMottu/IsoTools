@@ -4,34 +4,29 @@ import capabilities from '../db/capabilities.js';
 import config from '../config.js';
 import { getConsumes } from './catalogService.js';
 import { latestCache } from './cache.js';
+import { validOrganizationId } from '../auth/event-organization.js';
 
-// Columnas de insercion (19, o 20 con organization_id). `seq` NO se lista: es
-// identity y la asigna Postgres.
-const BASE_COLUMNS = `
+// Postgres asigna seq. La organizacion siempre se guarda con el evento.
+const COLUMNS = `
     id, event_id, timestamp, platform_version,
     module_id, module_version,
     asset_id, asset_type, plant_id, area_id, line_id, location,
     event_type, category, severity,
-    data, metadata, correlation_id, causation_id`;
-
-function insertSql (withOrganization) {
-  const columns = withOrganization ? `${BASE_COLUMNS}, organization_id` : BASE_COLUMNS;
-  const count = withOrganization ? 20 : 19;
-  const placeholders = Array.from({ length: count }, (_, i) => `$${i + 1}`).join(',');
-  return `INSERT INTO industrial_events (${columns}\n  ) VALUES (${placeholders})`;
-}
+    data, metadata, correlation_id, causation_id, organization_id`;
+const placeholders = Array.from({ length: 20 }, (_, i) => `$${i + 1}`).join(',');
+const INSERT_SQL = `INSERT INTO industrial_events (${COLUMNS}) VALUES (${placeholders})`;
 
 // Organizacion (cliente) duena del evento: `metadata.organization_id`. Los hijos
 // que dispara el bus heredan la metadata del padre, asi que la cadena completa
 // queda en la misma organizacion.
 export function organizationOf (event) {
   const id = event?.metadata?.organization_id;
-  return typeof id === 'string' && id.trim() ? id.trim() : null;
+  return validOrganizationId(id) ? id : null;
 }
 
-function toValues (event, withOrganization) {
+function toValues (event, organizationId) {
   const correlationId = event.correlation_id || event.event_id;
-  const values = [
+  return [
     uuidv4(),
     event.event_id,
     event.timestamp,
@@ -50,10 +45,9 @@ function toValues (event, withOrganization) {
     event.data || {},
     event.metadata || {},
     correlationId,
-    event.causation_id || null
+    event.causation_id || null,
+    organizationId
   ];
-  if (withOrganization) values.push(organizationOf(event));
-  return values;
 }
 
 // Ingesta IDEMPOTENTE. Si el esquema tiene el indice unico de event_id, un evento
@@ -62,31 +56,25 @@ function toValues (event, withOrganization) {
 // reintentos del productor son seguros y no ensucian el log de evidencia ISO.
 export async function insertEvent (event) {
   const correlationId = event.correlation_id || event.event_id;
-  const withOrganization = capabilities.hasOrganizationId;
-  const INSERT_SQL = insertSql(withOrganization);
-  const values = toValues(event, withOrganization);
+  const organizationId = organizationOf(event);
+  if (!organizationId) throw new Error('event_organization_required');
+  if (!capabilities.hasOrganizationId || !capabilities.hasEventIdUnique) throw new Error('organization_schema_unavailable');
+  const values = toValues(event, organizationId);
   const returning = `event_id, received_at, correlation_id${capabilities.hasSeq ? ', seq' : ''}`;
 
-  if (capabilities.hasEventIdUnique) {
-    const { rows } = await pool.query(
-      `${INSERT_SQL} ON CONFLICT (event_id) DO NOTHING RETURNING ${returning}`,
-      values
-    );
-    if (rows[0]) {
-      latestCache.clear(); // se almaceno un evento nuevo -> invalida "latest"
-      return { ...rows[0], duplicate: false };
-    }
-    // Hubo conflicto: recuperamos la fila ya almacenada para responder igual.
-    const existing = await pool.query(
-      `SELECT ${returning} FROM industrial_events WHERE event_id = $1`,
-      [event.event_id]
-    );
-    return { ...(existing.rows[0] || { event_id: event.event_id, correlation_id: correlationId }), duplicate: true };
+  const { rows } = await pool.query(
+    `${INSERT_SQL} ON CONFLICT (organization_id, event_id) DO NOTHING RETURNING ${returning}`,
+    values
+  );
+  if (rows[0]) {
+    latestCache.clear();
+    return { ...rows[0], duplicate: false };
   }
-
-  const { rows } = await pool.query(`${INSERT_SQL} RETURNING ${returning}`, values);
-  latestCache.clear(); // invalida "latest" tras cada escritura (raiz o hija del bus)
-  return { ...rows[0], duplicate: false };
+  const existing = await pool.query(
+    `SELECT ${returning} FROM industrial_events WHERE organization_id = $1 AND event_id = $2`,
+    [organizationId, event.event_id]
+  );
+  return { ...(existing.rows[0] || { event_id: event.event_id, correlation_id: correlationId }), duplicate: true };
 }
 
 function clampLimit (limit) {
@@ -115,9 +103,7 @@ function computeNextSeq (rows, sinceSeq, keyset) {
 // Filtros server-side (evitan el over-fetch): types[], category, severity,
 // moduleId, assetId. Devuelve { events, nextSeq }.
 //
-// `tenant` (opcional, solo la consola): `{ organizationId, moduleIds }` acota a una
-// organizacion y/o a un conjunto de tools. `undefined` en un campo = sin filtro;
-// la API de maquina nunca lo pasa.
+// `tenant` acota a una organizacion y/o a los modulos visibles de la consola.
 export async function fetchEvents ({
   start, end, moduleId, assetId, types, category, severity, sinceSeq, limit, tenant
 } = {}) {
@@ -152,10 +138,12 @@ export async function fetchEvents ({
 // "La ULTIMA data publicada por la tool A." Devuelve el evento mas reciente por
 // cada `event_type` que cumpla el filtro (DISTINCT ON). Un solo tipo -> un evento.
 // Es el primitivo de menor over-fetch posible para el patron consumidor.
-export async function fetchLatest ({ types, moduleId, assetId } = {}) {
+export async function fetchLatest ({ types, moduleId, assetId, tenant } = {}) {
   const where = [];
   const values = [];
   const p = (v) => { values.push(v); return `$${values.length}`; };
+
+  where.push(...tenantWhere(tenant, p));
 
   if (Array.isArray(types) && types.length) where.push(`event_type = ANY(${p(types)})`);
   if (moduleId) where.push(`module_id = ${p(moduleId)}`);
@@ -176,12 +164,12 @@ export async function fetchLatest ({ types, moduleId, assetId } = {}) {
 
 // Entrega a un consumidor SOLO los tipos que declara consumir en tools.json. El
 // consumidor nombra unicamente su propio id; nunca necesita saber quien produce.
-export async function fetchForSubscriber ({ consumerToolId, sinceSeq, limit } = {}) {
+export async function fetchForSubscriber ({ consumerToolId, sinceSeq, limit, tenant } = {}) {
   const consumes = getConsumes(consumerToolId);
   if (!consumes.length) {
     return { events: [], nextSeq: sinceSeq != null ? Number(sinceSeq) : null, consumes: [] };
   }
-  const { events, nextSeq } = await fetchEvents({ types: consumes, sinceSeq, limit });
+  const { events, nextSeq } = await fetchEvents({ types: consumes, sinceSeq, limit, tenant });
   return { events, nextSeq, consumes };
 }
 
@@ -193,7 +181,7 @@ export async function fetchChain (correlationId, { tenant } = {}) {
   const extra = tenantWhere(tenant, p).map((clause) => ` AND ${clause}`).join('');
   const query = `
     SELECT event_id, causation_id, correlation_id, module_id AS tool,
-           event_type AS event, category, severity, data, received_at${capabilities.hasSeq ? ', seq' : ''}
+           event_type AS event, category, severity, data, metadata, organization_id, received_at${capabilities.hasSeq ? ', seq' : ''}
     FROM industrial_events
     WHERE correlation_id = $1${extra}
     ORDER BY ${order}

@@ -39,7 +39,8 @@ ALTER TABLE industrial_events ADD COLUMN IF NOT EXISTS organization_id TEXT;
 
 -- Ingesta idempotente: un mismo event_id reintentado no crea filas duplicadas
 -- (el productor usa el id de su outbox como event_id). ON CONFLICT lo apoya.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_industrial_events_event_id ON industrial_events (event_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_industrial_events_org_event ON industrial_events (organization_id, event_id);
+DROP INDEX IF EXISTS uq_industrial_events_event_id;
 CREATE INDEX IF NOT EXISTS idx_industrial_events_timestamp ON industrial_events (timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_industrial_events_module_id ON industrial_events (module_id);
 CREATE INDEX IF NOT EXISTS idx_industrial_events_plant_id ON industrial_events (plant_id);
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_active ON api_keys (active);
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS organization_id TEXT;
 
 -- Basic read-only role for future dashboards/BI tools
 DO $$

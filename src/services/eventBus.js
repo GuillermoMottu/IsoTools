@@ -17,7 +17,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { insertEvent } from './eventsService.js';
+import { insertEvent, organizationOf } from './eventsService.js';
 import { getTool } from '../tools/index.js';
 import { isHandledExternally } from './deploymentService.js';
 
@@ -123,6 +123,7 @@ function buildChildEvent (parent, toolId, norm, correlationId) {
 // Recorre la cadena causal disparada por `rootEvent` (que ya fue insertado).
 // Devuelve un array con cada evento generado por las tools, en orden.
 export async function runChain (rootEvent, { correlationId }) {
+  if (!organizationOf(rootEvent)) throw new Error('event_organization_required');
   const rules = loadRules();
   const chain = [];
   const firedEdges = new Set();

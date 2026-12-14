@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { v4 as uuidv4 } from 'uuid';
 import dayjs from 'dayjs';
 import pool from '../src/db/index.js';
+import { validOrganizationId } from '../src/auth/event-organization.js';
 
 const MODULES = ['vision', 'maintenance', 'quality', 'safety', 'supply'];
 const ASSETS = ['robot-01', 'robot-02', 'press-01', 'line-02', 'sensor-03'];
@@ -9,6 +10,8 @@ const SEVERITIES = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 const EVENT_TYPES = ['ALERT', 'INFO', 'ANOMALY'];
 
 async function main () {
+  const organizationId = process.env.EVENT_ORGANIZATION_ID;
+  if (!validOrganizationId(organizationId)) throw new Error('Set EVENT_ORGANIZATION_ID for seed data');
   const total = parseInt(process.argv[2] || '100', 10);
   const rows = [];
 
@@ -36,7 +39,8 @@ async function main () {
       'CTRLHACK',
       severity,
       JSON.stringify({ metric: Math.random() * 100 }),
-      JSON.stringify({ note: 'seed script' })
+      JSON.stringify({ note: 'seed script', organization_id: organizationId, test: true }),
+      organizationId
     ]);
   }
 
@@ -47,9 +51,9 @@ async function main () {
         module_id, module_version,
         asset_id, asset_type, plant_id, area_id, line_id, location,
         event_type, category, severity,
-        data, metadata
+        data, metadata, organization_id
       ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
+        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
       )`,
       row
     );

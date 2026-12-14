@@ -7,6 +7,7 @@
 // key en los logs. Recuerda QUITAR la variable despues de usarla.
 import crypto from "crypto";
 import pool from "./index.js";
+import { validOrganizationId } from "../auth/event-organization.js";
 
 export async function bootstrapApiKey() {
   const rawKey = process.env.BOOTSTRAP_API_KEY;
@@ -18,11 +19,16 @@ export async function bootstrapApiKey() {
     .map((s) => s.trim())
     .filter(Boolean);
   const keyHash = crypto.createHash("sha256").update(rawKey).digest("hex");
+  const organizationId = process.env.BOOTSTRAP_API_KEY_ORGANIZATION_ID?.trim() || null;
+  if (scopes.includes("events:platform") ? organizationId !== null : !validOrganizationId(organizationId)) {
+    console.error("[bootstrap] configura BOOTSTRAP_API_KEY_ORGANIZATION_ID o un scope events:platform explicito");
+    return;
+  }
 
   try {
     const res = await pool.query(
-      "INSERT INTO api_keys (key_hash, label, scopes) VALUES ($1, $2, $3) ON CONFLICT (key_hash) DO NOTHING",
-      [keyHash, label, scopes],
+      "INSERT INTO api_keys (key_hash, label, scopes, organization_id) VALUES ($1, $2, $3, $4) ON CONFLICT (key_hash) DO NOTHING",
+      [keyHash, label, scopes, organizationId],
     );
     if (res.rowCount > 0) {
       console.log(`[bootstrap] API key '${label}' insertada (scopes: ${scopes.join(", ")})`);

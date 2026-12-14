@@ -52,8 +52,9 @@
     },
     "metadata": {
       "type": "object",
-      "required": false,
-      "description": "Información contextual no crítica",
+      "required": true,
+      "description": "Identidad de empresa y contexto del evento",
+      "properties": { "organization_id": { "type": "string", "required": true, "description": "ID de Logto verificado. Un evento derivado conserva la organización del evento fuente." } },
       "optionalFields": ["shift", "operator_id", "production_order", "batch_id", "client_id", "notes"]
     }
   },

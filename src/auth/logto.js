@@ -13,9 +13,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 const ENDPOINT = (process.env.LOGTO_ENDPOINT || 'https://pfwk8f.logto.app').replace(/\/+$/, '');
 const ISSUER = `${ENDPOINT}/oidc`;
 const JWKS = createRemoteJWKSet(new URL(`${ISSUER}/jwks`));
-// Audiencia opcional (indicador de recurso de la API Central en Logto). Si no se
-// configura, no se valida `aud`: los tokens de organizacion traen
-// `urn:logto:organization:<id>` y los de recurso traen el indicador del recurso.
+// El recurso de facturacion tiene su propia audiencia registrada en Logto.
 const AUDIENCE = process.env.LOGTO_AUDIENCE?.trim() || undefined;
 const MANAGEMENT_RESOURCE = `${ENDPOINT}/api`;
 
@@ -34,9 +32,11 @@ function bearer (req) {
 }
 
 export async function verifyLogtoToken (token) {
+  if (!AUDIENCE) throw new LogtoError('billing_audience_required', 503);
   const { payload } = await jwtVerify(token, JWKS, {
     issuer: ISSUER,
-    ...(AUDIENCE ? { audience: AUDIENCE } : {})
+    audience: AUDIENCE,
+    requiredClaims: ['sub', 'exp']
   });
   return payload;
 }
@@ -53,7 +53,8 @@ export function requireLogto ({ requireOrganization = true } = {}) {
     try {
       payload = await verifyLogtoToken(token);
     } catch (err) {
-      return res.status(401).json({ error: 'invalid_token', detail: err.code || err.message });
+      if (err instanceof LogtoError) return res.status(err.status).json({ error: err.message });
+      return res.status(401).json({ error: 'invalid_token' });
     }
     const organizationId = payload.organization_id || null;
     if (requireOrganization && !organizationId) {

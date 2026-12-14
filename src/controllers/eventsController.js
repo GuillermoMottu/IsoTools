@@ -1,5 +1,6 @@
 import {
   insertEvent,
+  organizationOf,
   fetchEvents,
   fetchLatest,
   fetchForSubscriber,
@@ -10,6 +11,10 @@ import { runChain } from '../services/eventBus.js';
 import { toolExists } from '../services/catalogService.js';
 import { latestCache, weakEtag } from '../services/cache.js';
 import config from '../config.js';
+
+function eventTenant (req) {
+  return req.eventOrganizationId ? { organizationId: req.eventOrganizationId } : undefined;
+}
 
 // Corre la cadena de tools nativas con un tope de tiempo. El evento YA quedo
 // guardado; si la cadena se pasa del limite, respondemos al productor sin
@@ -70,6 +75,10 @@ export async function ingestEvent (req, res, next) {
     const { valid, errors } = validateEventPayload(event);
     if (!valid) {
       return res.status(400).json({ error: 'Invalid event format', details: errors });
+    }
+
+    if (req.eventOrganizationId && organizationOf(event) !== req.eventOrganizationId) {
+      return res.status(403).json({ error: 'organization_mismatch' });
     }
 
     const correlationId = event.correlation_id || event.event_id;
@@ -133,7 +142,7 @@ export async function queryEvents (req, res, next) {
     }
 
     const { events, nextSeq } = await fetchEvents({
-      start, end, moduleId, assetId, types, category, severity, sinceSeq, limit
+      start, end, moduleId, assetId, types, category, severity, sinceSeq, limit, tenant: eventTenant(req)
     });
 
     return res.json({ count: events.length, next_seq: nextSeq, events });
@@ -150,15 +159,16 @@ export async function getLatestEvents (req, res, next) {
     const moduleId = req.query.module_id;
     const assetId = req.query.asset_id;
 
-    const cacheKey = JSON.stringify({ t: [...types].sort(), m: moduleId || null, a: assetId || null });
+    const tenant = eventTenant(req);
+    const cacheKey = JSON.stringify({ t: [...types].sort(), m: moduleId || null, a: assetId || null, organization: tenant?.organizationId ?? null });
 
     let payload = config.cache.enabled ? latestCache.get(cacheKey) : undefined;
     if (!payload) {
-      const { events, maxSeq } = await fetchLatest({ types, moduleId, assetId });
+      const { events, maxSeq } = await fetchLatest({ types, moduleId, assetId, tenant });
       payload = {
         count: events.length,
         max_seq: maxSeq,
-        etag: weakEtag(maxSeq == null ? 'none' : maxSeq),
+        etag: weakEtag(JSON.stringify([cacheKey, maxSeq])),
         events
       };
       if (config.cache.enabled) latestCache.set(cacheKey, payload);
@@ -167,12 +177,12 @@ export async function getLatestEvents (req, res, next) {
     // 304 si el cliente ya tiene esta version -> ahorra ancho de banda en el poll.
     if (req.headers['if-none-match'] && req.headers['if-none-match'] === payload.etag) {
       res.set('ETag', payload.etag);
-      res.set('Cache-Control', 'private, max-age=1');
+      res.set('Cache-Control', 'private, no-store');
       return res.status(304).end();
     }
 
     res.set('ETag', payload.etag);
-    res.set('Cache-Control', 'private, max-age=1');
+    res.set('Cache-Control', 'private, no-store');
     return res.json({ count: payload.count, max_seq: payload.max_seq, events: payload.events });
   } catch (error) {
     return next(error);
@@ -195,7 +205,7 @@ export async function getSubscription (req, res, next) {
     }
 
     const { events, nextSeq, consumes } = await fetchForSubscriber({
-      consumerToolId, sinceSeq, limit: req.query.limit
+      consumerToolId, sinceSeq, limit: req.query.limit, tenant: eventTenant(req)
     });
 
     return res.json({
@@ -213,7 +223,7 @@ export async function getSubscription (req, res, next) {
 export async function getChain (req, res, next) {
   try {
     const { correlationId } = req.params;
-    const events = await fetchChain(correlationId);
+    const events = await fetchChain(correlationId, { tenant: eventTenant(req) });
     return res.json({ correlation_id: correlationId, count: events.length, events });
   } catch (error) {
     return next(error);
