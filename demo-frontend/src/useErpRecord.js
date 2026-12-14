@@ -1,9 +1,10 @@
 import { completedMilestonePercent } from '../../src/utils/projectMilestones.js'
 import { useEffect, useState } from 'react'
+import { toolAuthorization } from './api.js'
 
 export async function readErpRecords (toolId, fetcher = fetch, signal) {
   const project = toolId === 'track_project_progress'
-  const response = await fetcher(project ? '/api/records' : '/api/analyses', { signal, cache: 'no-store', credentials: 'include' })
+  const response = await fetcher(project ? '/api/records' : '/api/analyses', { signal, cache: 'no-store', credentials: 'include', ...toolAuthorization() })
   if (!response.ok) throw new Error('No se pudieron cargar los datos del ERP')
   const records = await response.json()
   return validateRecords(records, toolId)
@@ -21,7 +22,7 @@ function validateRecords (records, toolId) {
 
 export async function readErpSnapshot (toolId, fetcher = fetch, signal) {
   // Read records and their persisted evaluations from the same consumer snapshot.
-  const response = await fetcher('/api/tool/status', { signal, cache: 'no-store', credentials: 'include' })
+  const response = await fetcher('/api/tool/status', { signal, cache: 'no-store', credentials: 'include', ...toolAuthorization() })
   if (!response.ok) throw new Error(response.status === 401 ? 'Inicia sesión para consultar los registros.' : response.status === 403 ? 'Tu usuario no tiene permiso para consultar los registros.' : 'No se pudieron cargar los datos del ERP')
   const snapshot = await response.json()
   const records = validateRecords(snapshot?.records, toolId)
@@ -36,7 +37,7 @@ export function selectErpRecord (records, requested) {
   return ids.length === 1 ? records[ids[0]] : null
 }
 
-export function useErpRecord (toolId) {
+export function useErpRecord (toolId, canRead = true) {
   const [requested, setRequestedState] = useState(() => new URLSearchParams(window.location.search).get('record') || '')
   function setRequested (id) {
     const url = new URL(window.location.href)
@@ -49,6 +50,7 @@ export function useErpRecord (toolId) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   useEffect(() => {
+    if (!canRead) return
     const controller = new AbortController()
     let timer
     async function refresh () {
@@ -67,7 +69,7 @@ export function useErpRecord (toolId) {
     }
     refresh()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [toolId])
+  }, [toolId, canRead])
   const record = selectErpRecord(records, requested)
   return { record, records, evaluations, requested, setRequested, loading, error }
 }

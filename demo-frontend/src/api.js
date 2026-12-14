@@ -1,8 +1,17 @@
+let accessToken
+
+export function setToolAccessToken (token) { accessToken = token }
+
+export function toolAuthorization () {
+  return accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}
+}
+
 async function postJson (path, payload) {
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'include',
     headers: {
+      ...toolAuthorization().headers,
       'Content-Type': 'application/json'
     },
     body: JSON.stringify(payload)

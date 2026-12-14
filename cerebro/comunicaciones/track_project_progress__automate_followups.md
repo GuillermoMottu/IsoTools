@@ -61,6 +61,8 @@ tags: [comunicacion, PROJECT_AT_RISK]
 - [2026-06-28] (auto) nota inicial generada desde communication-rules.json.
 - [2026-07-23] (codex) Se conserva la condicion `status == 'at_risk'`; `delayed` puede emitirse como `PROJECT_AT_RISK` pero no dispara followups en V1. El payload ahora incluye `targetType` y `targetIds` para satisfacer el contrato de `automate_followups`.
 
+- [2026-12-14] (codex) `PROJECT_AT_RISK` conserva `metadata.organization_id` del KPI verificado.
+
 ## Flujo de trabajo
 1. `npm run rama:comm track_project_progress__automate_followups` (crea/cambia a la rama `comm/track_project_progress__automate_followups`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitacora.

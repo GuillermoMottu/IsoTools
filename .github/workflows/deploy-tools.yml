@@ -106,7 +106,7 @@ jobs:
       - name: Prepare tool runtime and persistent storage
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
         env:
-          ISOTOOLS_API_KEY: ${{ secrets.ISOTOOLS_API_KEY }}
+          ISOTOOLS_API_KEY: ${{ secrets.ISOTOOLS_CPA_EVENTS_KEY }}
           SESSION_SECRET: ${{ secrets.COMPARE_SESSION_SECRET }}
           TOOL_API_KEY: ${{ secrets.COMPARE_TOOL_API_KEY }}
           ACTIVATE_CONSUMER: ${{ inputs.activate_consumer == true }}
@@ -203,7 +203,7 @@ jobs:
       - name: Prepare tool runtime and persistent storage
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
         env:
-          ISOTOOLS_API_KEY: ${{ secrets.ISOTOOLS_API_KEY }}
+          ISOTOOLS_API_KEY: ${{ secrets.ISOTOOLS_TPP_EVENTS_KEY }}
           SESSION_SECRET: ${{ secrets.TRACK_SESSION_SECRET }}
           TOOL_API_KEY: ${{ secrets.TRACK_TOOL_API_KEY }}
           ACTIVATE_CONSUMER: ${{ inputs.activate_consumer == true }}

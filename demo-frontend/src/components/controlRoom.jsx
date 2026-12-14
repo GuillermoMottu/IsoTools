@@ -1,6 +1,7 @@
 import { healthResponseIsOnline, comparisonPlot } from '../displayValues.js'
 import { cloneElement, isValidElement, useId, useEffect, useState, createContext, useContext } from 'react'
 import { AlertTriangle, ArrowLeft, Loader2, LogOut } from 'lucide-react'
+import { setToolAccessToken } from '../api.js'
 
 const SessionContext = createContext(null)
 export function useToolSession () { return useContext(SessionContext) }
@@ -83,7 +84,11 @@ function useSession (path) {
     fetch(path, { credentials: 'include' })
       .then(response => response.ok ? response.json() : { authenticated: false })
       .then(data => {
-        if (alive) setSession(data)
+        if (alive) {
+          const { access_token: accessToken, ...publicSession } = data
+          setToolAccessToken(accessToken)
+          setSession(publicSession)
+        }
       })
       .catch(() => {
         if (alive) setSession({ authenticated: false })
@@ -91,6 +96,7 @@ function useSession (path) {
 
     return () => {
       alive = false
+      setToolAccessToken(undefined)
     }
   }, [path])
 

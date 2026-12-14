@@ -14,6 +14,9 @@ Registro cronológico de cambios significativos en el vault. Una línea por even
 ## [2026-10-30] Contexto persistido de TPP
 - La API y el consumidor TPP resuelven projectId desde sus registros conservados cuando no hay un registro projects explícito; las referencias de los eventos y las marcas de prueba se mantienen. Ver comunicaciones/generate_kpis__track_project_progress.
 
+## [2026-12-14] Aislamiento de CPA y TPP
+- Licencia vigente y datos por organización. Los eventos derivados conservan `metadata.organization_id`; las entradas sin identidad válida pasan a cuarentena. Ver [validación y despliegue](../docs/ORGANIZACIONES_CPA_TPP.md).
+
 ## [2026-10-29] TPP por projectId
 - Propuesta en comm/generate_kpis__track_project_progress: resolver contexto desde configuración propia para aceptar el identificador del contrato original; API, consumidor y replay comparten el adaptador. Ver comunicaciones/generate_kpis__track_project_progress y docs/TPP_PROJECT_CONTEXT.md. No se implementan ni modifican otras tools.
 

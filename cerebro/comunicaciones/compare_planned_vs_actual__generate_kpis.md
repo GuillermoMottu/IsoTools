@@ -71,6 +71,8 @@ tags: [comunicacion, PRODUCTION_VARIANCE_DETECTED]
 - [2026-10-13] (codex) El consumidor de cierre ERP conserva el caso upstream `sin_meta`: publica ventas reales con meta y desviaciones null. La regla existente permite esta salida; no representa una comparación calculada ni aporta contexto de proyecto a track. Se conservan alias camelCase y evidencia de periodo en `source_period`.
 - [2026-10-13] (codex) Compare ahora conserva el contexto de proyecto recibido, usando el mismo mapeo que generate_kpis. La prueba Compare→KPIs→Track confirma ID, fechas, avance e hitos sin inventar campos cuando no vienen. Falta que el productor entregue ese contexto real.
 
+- [2026-12-14] (codex) `PRODUCTION_VARIANCE_DETECTED` conserva `metadata.organization_id` del cierre ERP verificado.
+
 ## Flujo de trabajo
 1. `npm run rama:comm compare_planned_vs_actual__generate_kpis` (crea/cambia a la rama `comm/compare_planned_vs_actual__generate_kpis`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitacora.

@@ -150,9 +150,9 @@ function ToolTabs ({ active }) {
 }
 
 function ErpTool ({ tool }) {
-  const { record, records, evaluations, requested, setRequested, loading, error } = useErpRecord(tool.id)
   const session = useToolSession()
   const { canRead, canEvaluate } = sessionAccess(session)
+  const { record, records, evaluations, requested, setRequested, loading, error } = useErpRecord(tool.id, canRead)
   const saved = storedEvaluation(tool.id, record, evaluations)
   const project = tool.id === 'track_project_progress'
   const id = record?.[project ? 'project_id' : 'analysis_id'] || requested

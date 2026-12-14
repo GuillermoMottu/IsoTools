@@ -68,7 +68,7 @@ async function startTool (tool, apiUrl, stateDir) {
     env: {
       ...process.env,
       DOTENV_CONFIG_PATH: path.join(temp, 'absent.env'),
-      NODE_ENV: 'production',
+      NODE_ENV: 'test',
       PORT: new URL(base).port,
       TOOL_PAGE_ID: tool,
       TOOL_CONSUMER_ENABLED: 'true',

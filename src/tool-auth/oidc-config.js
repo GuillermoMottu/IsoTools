@@ -63,6 +63,7 @@ export function resolveAuthConfig (env = process.env) {
     // `roles` no es un scope OIDC estandar, pero es como los proveedores que usamos
     // liberan el claim de roles.
     scopes: env.OIDC_SCOPES?.trim() || 'openid profile email roles',
+    organizationResource: env.LOGTO_TOOL_RESOURCE?.trim() || undefined,
     rolesClaim: env.OIDC_ROLES_CLAIM?.trim() || 'roles',
     roleMappings: parseRoleMap(env.ROLE_MAP),
     sessionSecret,

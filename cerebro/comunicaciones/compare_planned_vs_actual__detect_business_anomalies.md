@@ -65,6 +65,8 @@ tags: [comunicacion, PRODUCTION_VARIANCE_DETECTED]
 - [2026-06-28] (auto) nota inicial generada desde communication-rules.json.
 - [2026-07-23] (codex) La condicion cambia de `always` a `status IN ['deviation','critical']`; `detect_business_anomalies` lee `details.metrics` para derivar anomalias sin depender de constantes.
 
+- [2026-12-14] (codex) `PRODUCTION_VARIANCE_DETECTED` conserva `metadata.organization_id` del cierre ERP verificado.
+
 ## Flujo de trabajo
 1. `npm run rama:comm compare_planned_vs_actual__detect_business_anomalies` (crea/cambia a la rama `comm/compare_planned_vs_actual__detect_business_anomalies`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitacora.

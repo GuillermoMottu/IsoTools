@@ -10,8 +10,7 @@
 // un gateway central.
 //
 // Flujo: authorization code + PKCE. El intercambio del code ocurre servidor a
-// servidor con el client secret, asi que NINGUN token llega al navegador: el
-// navegador solo tiene tu propia cookie de sesion firmada.
+// servidor con el client secret. El refresh token queda en el servidor.
 //
 // Requiere: npm i openid-client@^6   (Node 20+)
 // -----------------------------------------------------------------------------
@@ -27,12 +26,14 @@ import {
 } from './session-cookie.js';
 import { randomToken, signValue, verifyValue } from './signed-value.js';
 import { extractIdpRoles, mapRoles } from './role-mapping.js';
+import { createOrganizationVerifier, organizationScope, readScope, validOrganizationId, writeScope } from './organization-token.js';
 
 // Vida de la cookie de handshake: un login sin terminar se abandona, no se mantiene
 // vivo.
 const HANDSHAKE_TTL_SECONDS = 10 * 60;
 const HANDSHAKE_COOKIE = 'oidc_handshake';
 const HANDSHAKE_PATH = '/auth';
+const TOKEN_PATH = '/auth/me';
 
 // El discovery es PEREZOSO y cacheado: el IdP es una dependencia externa, y un
 // servicio que se niega a arrancar porque el IdP esta un momento inalcanzable
@@ -40,6 +41,8 @@ const HANDSHAKE_PATH = '/auth';
 // sirve /health, y los logins fallan hasta que el discovery funcione: degradacion,
 // no caida.
 export function createAuthGateway (config, { now = Date.now, logger = entry => console.log(JSON.stringify(entry)) } = {}) {
+  const verifyOrganization = config.organizationResource ? createOrganizationVerifier(config) : null;
+  const tokenCookie = `${config.sessionCookieName}_bearer`;
   let discovered = null;
   let unavailableUntil = 0;
   const admitLogin = createLoginProtection(now);
@@ -100,14 +103,16 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
     // /auth, no en memoria del proceso: asi cualquier replica puede completar un
     // login que empezo en otra. Sin esto, escalar a 2 instancias rompe el login de
     // forma intermitente, que es de los bugs mas dificiles de diagnosticar.
+    const requestedOrganization = validOrganizationId(req.query?.organization_id) ? req.query.organization_id : undefined;
     const handshake = signValue(
-      { codeVerifier, state, nonce, returnTo, exp: nowSeconds() + HANDSHAKE_TTL_SECONDS },
+      { codeVerifier, state, nonce, returnTo, requestedOrganization, exp: nowSeconds() + HANDSHAKE_TTL_SECONDS },
       config.sessionSecret
     );
 
     const authorizationUrl = oidc.buildAuthorizationUrl(asConfig, {
       redirect_uri: config.redirectUri,
-      scope: config.scopes,
+      scope: verifyOrganization ? [...new Set([...config.scopes.split(/\s+/), 'offline_access', organizationScope, readScope, writeScope])].join(' ') : config.scopes,
+      ...(verifyOrganization ? { resource: config.organizationResource } : {}),
       code_challenge: codeChallenge,
       code_challenge_method: 'S256',
       state,
@@ -166,14 +171,36 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
       exp: nowSeconds() + config.sessionTtlSeconds
     };
 
+    const cookies = [clearCookie(HANDSHAKE_COOKIE, config.secureCookies, HANDSHAKE_PATH)];
+    if (verifyOrganization) {
+      const ids = Array.isArray(claims.organizations) ? [...new Set(claims.organizations.filter(validOrganizationId))] : [];
+      if (!ids.length || (handshake.requestedOrganization && !ids.includes(handshake.requestedOrganization))) {
+        res.setHeader('set-cookie', [...cookies, clearCookie(config.sessionCookieName, config.secureCookies), clearCookie(tokenCookie, config.secureCookies, TOKEN_PATH)]);
+        return res.status(403).json({ error: 'organization_required' });
+      }
+      if (ids.length > 1 && !handshake.requestedOrganization) {
+        res.setHeader('set-cookie', cookies);
+        const choices = ids.map(id => `<li><a href="/auth/login?organization_id=${id}&amp;return_to=${encodeURIComponent(safeReturnTo(handshake.returnTo))}">${id}</a></li>`).join('');
+        return res.type('html').send(`<!doctype html><html lang="es"><meta charset="utf-8"><title>Selecciona tu organización</title><h1>Selecciona tu organización</h1><ul>${choices}</ul></html>`);
+      }
+      const organizationId = handshake.requestedOrganization || ids[0];
+      const scoped = await oidc.refreshTokenGrant(asConfig, tokens.refresh_token, { resource: config.organizationResource, organization_id: organizationId });
+      const verified = await verifyOrganization(scoped.access_token);
+      if (verified.subject !== claims.sub || verified.organizationId !== organizationId) throw new Error('organization_token_mismatch');
+      session.organizationId = verified.organizationId;
+      session.roles = verified.roles;
+      session.exp = Math.min(session.exp, verified.exp);
+      cookies.push(buildCookie({ name: tokenCookie, value: scoped.access_token, maxAgeSeconds: session.exp - nowSeconds(), secure: config.secureCookies, path: TOKEN_PATH }));
+    }
+
     res.setHeader('set-cookie', [
       buildCookie({
         name: config.sessionCookieName,
         value: signSession(session, config.sessionSecret),
-        maxAgeSeconds: config.sessionTtlSeconds,
+        maxAgeSeconds: session.exp - nowSeconds(),
         secure: config.secureCookies
       }),
-      clearCookie(HANDSHAKE_COOKIE, config.secureCookies, HANDSHAKE_PATH)
+      ...cookies
     ]);
     redirect(res, safeReturnTo(asString(handshake.returnTo)));
   }
@@ -181,6 +208,7 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
   async function logout (req, res) {
     res.setHeader('set-cookie', [
       clearCookie(config.sessionCookieName, config.secureCookies),
+      clearCookie(tokenCookie, config.secureCookies, TOKEN_PATH),
       clearCookie(HANDSHAKE_COOKIE, config.secureCookies, HANDSHAKE_PATH)
     ]);
     if (retryAfter()) return res.json({ logged_out: true, message: 'Sesion local cerrada; proveedor temporalmente no disponible.' });
@@ -205,6 +233,7 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
 
   return {
     currentSession,
+    browserAccessToken: req => parseCookies(req.headers.cookie)[tokenCookie],
 
     // Manda un navegador sin sesion al IdP conservando a donde iba. Los deep links
     // sobreviven al viaje redondo: quien abre un enlace a /ncs/NC-7 desde un correo

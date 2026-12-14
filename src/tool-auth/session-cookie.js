@@ -39,6 +39,7 @@ export function verifySession (value, secret, nowSeconds) {
     sub: payload.sub,
     name: typeof payload.name === 'string' ? payload.name : payload.sub,
     email: typeof payload.email === 'string' ? payload.email : undefined,
+    organizationId: payload.organizationId,
     roles: payload.roles.filter((role) => typeof role === 'string'),
     exp: payload.exp
   };

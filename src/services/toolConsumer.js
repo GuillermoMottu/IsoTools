@@ -5,6 +5,7 @@ import { projectFields, resolveProjectContext } from '../utils/projectContext.js
 import { evaluatePlannedVsActual } from '../tools/compare_planned_vs_actual.js'
 import { evaluateProjectProgress } from '../tools/track_project_progress.js'
 import { validateEventPayload } from './validationService.js'
+import { validOrganizationId } from '../tool-auth/organization-token.js'
 
 export const TOOL_CONTRACTS = {
   compare_planned_vs_actual: { consumes: 'ERP_SALES_PERIOD_CLOSED', produces: 'PRODUCTION_VARIANCE_DETECTED', category: 'productivity', evaluate: evaluatePlannedVsActual },
@@ -17,7 +18,7 @@ function sequence (value) {
   return n
 }
 
-export function subscriptionEvent (row, expectedType) {
+export function subscriptionEvent (row, expectedType, { requireOrganization = false } = {}) {
   const event = {
     ...row,
     asset: row.asset || { asset_id: row.asset_id, asset_type: row.asset_type, plant_id: row.plant_id },
@@ -26,6 +27,8 @@ export function subscriptionEvent (row, expectedType) {
   if (event.event.type !== expectedType || !event.event_id || !event.asset.asset_id ||
       !event.data || typeof event.data !== 'object' || Array.isArray(event.data)) throw new Error('invalid_subscription_event')
   sequence(row.seq)
+  if (requireOrganization && (!validOrganizationId(event.metadata?.organization_id) ||
+      (Object.hasOwn(row, 'organization_id') && row.organization_id !== event.metadata.organization_id))) throw new Error('invalid_event_organization')
   return event
 }
 
@@ -99,7 +102,7 @@ export function evaluateConsumerInput (toolId, event, input) {
   }
 }
 
-export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, businessConfigFile, initialCursor, fetcher = fetch, logger = entry => console.log(JSON.stringify({ tool: toolId, ...entry })) }) {
+export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, businessConfigFile, initialCursor, organizationStore, fetcher = fetch, logger = entry => console.log(JSON.stringify({ tool: toolId, ...entry })) }) {
   const contract = TOOL_CONTRACTS[toolId]
   if (!contract) throw new Error('unknown_tool')
   await mkdir(stateDir, { recursive: true })
@@ -145,11 +148,17 @@ export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, bu
   async function publishPending () {
     const pending = state.pending
     if (!pending) return
+    const organizationId = pending.output.metadata?.organization_id
+    if (organizationStore && !validOrganizationId(organizationId)) {
+      await reject({ ...pending.output, seq: pending.inputSeq }, 'invalid_event_organization', { clearPending: true })
+      return
+    }
     const ack = await request('/events', pending.output)
     if (!['accepted', 'duplicate'].includes(ack.status) || ack.event_id !== pending.output.event_id) throw new Error('invalid_publish_ack')
     state.cursor = pending.inputSeq
     state.last_publication = { event_id: ack.event_id, correlation_id: pending.output.correlation_id, input_seq: pending.inputSeq, status: ack.status, http_status: ack.http_status }
-    state.processed = { ...state.processed, [pending.output.causation_id]: pending.inputSeq }
+    const processedId = organizationStore ? tenantKey(organizationId, pending.output.causation_id) : pending.output.causation_id
+    state.processed = { ...state.processed, [processedId]: pending.inputSeq }
     if (pending.salesKey) state.sales_periods = { ...state.sales_periods, [pending.salesKey]: pending.signature }
     state.pending = null
     await save()
@@ -177,29 +186,42 @@ export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, bu
       }
       if (nextSeq < previous) throw new Error('invalid_subscription_cursor')
       for (const row of batch.events) {
-        if (Object.hasOwn(state.processed, row.event_id)) {
-          state.cursor = sequence(row.seq)
-          await save()
-          logger({ action: 'duplicate_input', event_id: row.event_id, seq: state.cursor })
-          continue
-        }
-        const config = businessConfigFile ? JSON.parse(await readFile(businessConfigFile, 'utf8')) : {}
-        if (toolId === 'track_project_progress' && config.projects === undefined) config.projects = state.records
-        let event, input
+        let event, input, organizationId, processedId
         try {
-          event = subscriptionEvent(row, contract.consumes)
+          event = subscriptionEvent(row, contract.consumes, { requireOrganization: Boolean(organizationStore) })
+          organizationId = event.metadata?.organization_id
+          processedId = organizationStore ? tenantKey(organizationId, row.event_id) : row.event_id
+          if (Object.hasOwn(state.processed, processedId)) {
+            state.cursor = sequence(row.seq)
+            await save()
+            logger({ action: 'duplicate_input', event_id: row.event_id, seq: state.cursor })
+            continue
+          }
+          if (organizationStore && !await organizationStore.subscribed(organizationId)) {
+            await reject(row, 'subscription_required', { processedId })
+            continue
+          }
+          const fileConfig = businessConfigFile ? JSON.parse(await readFile(businessConfigFile, 'utf8')) : {}
+          const config = organizationStore ? organizationConfig(fileConfig, organizationId) : fileConfig
+          if (toolId === 'track_project_progress' && config.projects === undefined) {
+            config.projects = organizationStore ? (await organizationStore.history(organizationId)).records : state.records
+          }
+          if (organizationStore) event.data = bindOrganization(event.data, organizationId)
           input = consumerInput(toolId, event, config)
+          if (organizationStore) input = bindOrganization(input, organizationId)
         } catch (error) {
-          if (!['invalid_subscription_event', 'invalid_sales_period'].includes(error.message)) throw error
-          await reject(row, error.message)
+          if (!['invalid_subscription_event', 'invalid_event_organization', 'invalid_sales_period'].includes(error.message)) throw error
+          await reject(row, error.message, { processedId })
           continue
         }
-        const salesKey = toolId === 'compare_planned_vs_actual' && !Array.isArray(event.data.metrics) ? input.analysis_id : null
+        const salesId = toolId === 'compare_planned_vs_actual' && !Array.isArray(event.data.metrics) ? input.analysis_id : null
+        const salesKey = salesId && organizationStore ? tenantKey(organizationId, salesId) : salesId
         const { source, ...facts } = input
         const signature = salesKey ? JSON.stringify(facts) : null
-        if (salesKey && state.sales_periods[salesKey] === signature) {
+        const duplicateSales = salesKey && state.sales_periods[salesKey] === signature
+        if (duplicateSales && !organizationStore) {
           state.records = { ...state.records, [salesKey]: input }
-          state.processed = { ...state.processed, [event.event_id]: sequence(row.seq) }
+          state.processed = { ...state.processed, [processedId]: sequence(row.seq) }
           state.cursor = sequence(row.seq)
           await save()
           logger({ action: 'duplicate_period', event_id: event.event_id, seq: state.cursor })
@@ -207,21 +229,28 @@ export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, bu
         }
         const result = evaluateConsumerInput(toolId, event, input)
         const id = input.analysis_id || input.analysisId || input.project_id || input.projectId
-        if (id) state.records = { ...state.records, [id]: { ...input, [toolId === 'compare_planned_vs_actual' ? 'analysis_id' : 'project_id']: id } }
-        state.last_evaluation = { event_id: event.event_id, result }
-        if (id) state.evaluations = { ...state.evaluations, [id]: result }
-        await save()
+        const record = { ...input, [toolId === 'compare_planned_vs_actual' ? 'analysis_id' : 'project_id']: id }
+        if (organizationStore) {
+          if (id) await organizationStore.saveEvaluation(organizationId, id, record, result, sequence(row.seq))
+        } else {
+          if (id) state.records = { ...state.records, [id]: record }
+          state.last_evaluation = { event_id: event.event_id, result }
+          if (id) state.evaluations = { ...state.evaluations, [id]: result }
+          await save()
+        }
         if (result.status === 'not_calculable') {
-          await reject(row, 'input_not_calculable')
+          await reject(row, 'input_not_calculable', { processedId })
           continue
         }
-        if (toolId === 'track_project_progress' && result.status === 'on_track') {
+        if (duplicateSales || (toolId === 'track_project_progress' && result.status === 'on_track')) {
           state.cursor = sequence(row.seq)
-          state.processed = { ...state.processed, [event.event_id]: state.cursor }
+          state.processed = { ...state.processed, [processedId]: state.cursor }
           await save()
           logger({ action: 'processed', event_id: event.event_id, seq: state.cursor, status: result.status })
           continue
         }
+        const metadata = { ...(event.metadata?.test || input.test === true ? { test: true } : {}) }
+        if (organizationStore) metadata.organization_id = organizationId
         const output = {
           event_id: randomUUID(),
           timestamp: new Date().toISOString(),
@@ -232,7 +261,7 @@ export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, bu
           data: { ...result, ...(toolId === 'compare_planned_vs_actual' ? { source_period: event.data.period } : {}) },
           correlation_id: event.correlation_id || event.event_id,
           causation_id: event.event_id,
-          ...(event.metadata?.test || input.test === true ? { metadata: { test: true } } : {})
+          ...(Object.keys(metadata).length ? { metadata } : {})
         }
         if (!validateEventPayload(output).valid) throw new Error('invalid_output_event')
         state.pending = { inputSeq: sequence(row.seq), output, salesKey, signature }
@@ -253,16 +282,29 @@ export async function createToolConsumer ({ toolId, apiUrl, apiKey, stateDir, bu
     } finally { running = false }
     return status
   }
-  async function reject (row, reason) {
+  async function reject (row, reason, { clearPending = false, processedId } = {}) {
     const seq = sequence(row.seq)
-    const id = row.event_id || `seq:${seq}`
+    const id = processedId || (organizationStore ? `seq:${seq}` : row.event_id || `seq:${seq}`)
     state.rejected = { ...state.rejected, [id]: { event: row, reason, rejected_at: new Date().toISOString() } }
     state.processed = { ...state.processed, [id]: seq }
     state.cursor = seq
+    if (clearPending) state.pending = null
     await save()
     logger({ action: 'discarded', event_id: id, seq, reason })
   }
   // Fail before serving health if the durable state directory cannot be written.
   await save()
   return { tick, readiness: () => status, snapshot: () => structuredClone(state) }
+}
+
+function tenantKey (organizationId, id) {
+  return `${organizationId}:${id}`
+}
+
+export function organizationConfig (config, organizationId) {
+  return Object.hasOwn(config.organizations || {}, organizationId) ? { ...config.organizations[organizationId] } : {}
+}
+
+export function bindOrganization (input, organizationId) {
+  return { ...input, organization_id: organizationId, ...(Object.hasOwn(input, 'organizationId') ? { organizationId } : {}) }
 }

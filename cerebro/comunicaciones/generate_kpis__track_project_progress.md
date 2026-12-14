@@ -71,6 +71,8 @@ tags: [comunicacion, KPI_REPORT_GENERATED]
 - [2026-06-28] (auto) nota inicial generada desde communication-rules.json.
 - [2026-07-23] (codex) `generate_kpis` conserva su rol de consolidar KPIs, pero ahora propaga campos de proyecto cuando vienen en el evento para que `track_project_progress` pueda calcular riesgo real; si faltan, `track_project_progress` devuelve `null`.
 
+- [2026-12-14] (codex) TPP exige `metadata.organization_id` en `KPI_REPORT_GENERATED` y busca el proyecto en esa empresa.
+
 ## Flujo de trabajo
 1. `npm run rama:comm generate_kpis__track_project_progress` (crea/cambia a la rama `comm/generate_kpis__track_project_progress`).
 2. Implementa el cambio en ambas tools si aplica y actualiza esta bitacora.
