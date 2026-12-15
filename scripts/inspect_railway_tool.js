@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFile } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import path from 'node:path'
+import { connect as connectTls } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { resolveAuthConfig } from '../src/tool-auth/oidc-config.js'
 import { parseRoleMap, mapRoles } from '../src/tool-auth/role-mapping.js'
@@ -213,8 +215,37 @@ export function deploymentConfigurationReady (report) {
     report.state_directory_persistent === true && Boolean(report.health_url)
 }
 
-export async function inspectDeploymentSource (variables, token, fetcher = fetch) {
-  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null, central_api_service_in_environment: null, postgres_service_in_environment: null, postgres_public_proxy_configured: null }
+function verifyPostgresProxy ({ domain, proxyPort }) {
+  if (!/^[a-z0-9-]+\.proxy\.rlwy\.net$/i.test(domain || '') || !Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535) return 'proxy_address_unverified'
+  return new Promise(resolve => {
+    const socket = createConnection({ host: domain, port: proxyPort })
+    let tlsSocket
+    const finish = status => {
+      clearTimeout(timer)
+      tlsSocket?.destroy()
+      socket.destroy()
+      resolve(status)
+    }
+    const timer = setTimeout(() => finish('connection_timeout'), 5000)
+    socket.once('error', () => finish('connection_failed'))
+    socket.once('connect', () => {
+      // PostgreSQL SSLRequest. No credentials or SQL are sent during this probe.
+      const request = Buffer.alloc(8)
+      request.writeInt32BE(8, 0)
+      request.writeInt32BE(80877103, 4)
+      socket.write(request)
+    })
+    socket.once('data', reply => {
+      if (reply.length !== 1 || reply[0] !== 0x53) return finish('tls_not_offered')
+      tlsSocket = connectTls({ socket, servername: domain, rejectUnauthorized: true })
+      tlsSocket.once('secureConnect', () => finish('tls_verified'))
+      tlsSocket.once('error', error => finish(/CERT|ISSUER|LEAF/.test(error.code || '') ? 'tls_certificate_unverified' : 'tls_connection_failed'))
+    })
+  })
+}
+
+export async function inspectDeploymentSource (variables, token, fetcher = fetch, verifyProxy = verifyPostgresProxy) {
+  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null, central_api_service_in_environment: null, postgres_service_in_environment: null, postgres_public_proxy_configured: null, postgres_public_proxy_tls: null }
   try {
     const { RAILWAY_ENVIRONMENT_ID: environmentId, RAILWAY_PROJECT_ID: projectId, RAILWAY_SERVICE_ID: serviceId } = variables
     if (!token || ![environmentId, projectId, serviceId].every(id => /^[a-f0-9-]{36}$/i.test(id || ''))) return report
@@ -240,10 +271,12 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
     const isFork = repoKnown ? repo.replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/i, '').toLowerCase() === 'guillermomottu/isotools' : null
     const databases = services.filter(service => /postgres/i.test(service.serviceName) || /(?:^|\/)postgres(?:ql|-ssl)?(?::|@|$)/i.test(service.source?.image))
     let postgresPublicProxy = null
+    let postgresPublicProxyTls = null
     if (databases.length === 1) {
-      const proxyQuery = 'query PostgresConnectivity($serviceId: String!, $environmentId: String!) { tcpProxies(serviceId: $serviceId, environmentId: $environmentId) { id } }'
+      const proxyQuery = 'query PostgresConnectivity($serviceId: String!, $environmentId: String!) { tcpProxies(serviceId: $serviceId, environmentId: $environmentId) { domain proxyPort } }'
       const proxy = await request(proxyQuery, { serviceId: databases[0].serviceId, environmentId }).catch(() => null)
       if (Array.isArray(proxy?.tcpProxies)) postgresPublicProxy = proxy.tcpProxies.length > 0
+      if (proxy?.tcpProxies?.length === 1) postgresPublicProxyTls = await verifyProxy(proxy.tcpProxies[0])
     }
     return {
       source_query_succeeded: true,
@@ -253,7 +286,8 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
       central_api_service_in_environment: services.some(service => service !== instance &&
         (/^(?:isotools|api-events|api-central)$/i.test(service.serviceName) || /(?:^|\/)carcamfer\/isotools(?:\.git)?\/?$/i.test(service.source?.repo))),
       postgres_service_in_environment: databases.length > 0,
-      postgres_public_proxy_configured: postgresPublicProxy
+      postgres_public_proxy_configured: postgresPublicProxy,
+      postgres_public_proxy_tls: postgresPublicProxyTls
     }
   } catch { return report }
 }

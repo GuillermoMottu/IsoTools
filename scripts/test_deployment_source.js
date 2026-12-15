@@ -4,15 +4,15 @@ import { inspectDeploymentSource } from './inspect_railway_tool.js'
 const variables = { RAILWAY_ENVIRONMENT_ID: '11111111-1111-4111-8111-111111111111', RAILWAY_PROJECT_ID: '22222222-2222-4222-8222-222222222222', RAILWAY_SERVICE_ID: '33333333-3333-4333-8333-333333333333' }
 const token = 'fixture-project-token-never-print'
 const privateValue = 'fixture-encrypted-variable-never-print'
-const fixture = (repo, branch) => async (url, options) => {
+const fixture = (repo, branch, proxies = []) => async (url, options) => {
   assert.equal(url, 'https://backboard.railway.com/graphql/v2')
   assert.equal(options.redirect, 'error')
   assert.equal(options.headers['Project-Access-Token'], token)
   const request = JSON.parse(options.body)
   assert.ok(request.query.startsWith('query ') && !request.query.includes('mutation'))
   if (request.query.startsWith('query PostgresConnectivity')) {
-    assert.match(request.query, /tcpProxies.*\{ id \}/)
-    return Response.json({ data: { tcpProxies: [] } })
+    assert.match(request.query, /tcpProxies.*\{ domain proxyPort \}/)
+    return Response.json({ data: { tcpProxies: proxies } })
   }
   assert.ok(request.query.includes('decryptVariables: false'))
   return Response.json({ data: { environment: {
@@ -29,6 +29,14 @@ assert.equal(linked.main_push_may_deploy, true)
 assert.equal(linked.central_api_service_in_environment, true)
 assert.equal(linked.postgres_service_in_environment, true)
 assert.equal(linked.postgres_public_proxy_configured, false)
+const proxy = { domain: 'fixture-never-print.proxy.rlwy.net', proxyPort: 12345 }
+const withProxy = await inspectDeploymentSource(variables, token, fixture(null, null, [proxy]), async target => {
+  assert.deepEqual(target, proxy)
+  return 'tls_certificate_unverified'
+})
+assert.equal(withProxy.postgres_public_proxy_configured, true)
+assert.equal(withProxy.postgres_public_proxy_tls, 'tls_certificate_unverified')
+assert.ok(!JSON.stringify(withProxy).includes(proxy.domain))
 assert.doesNotMatch(JSON.stringify(linked), /Postgres-Production|central-id-never-print|database-id-never-print/)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('GuillermoMottu/IsoTools', undefined))).main_push_may_deploy, null)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('HTTPS://github.com/guillermomottu/IsoTools.git', 'main'))).main_push_may_deploy, true)
