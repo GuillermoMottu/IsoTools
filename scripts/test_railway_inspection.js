@@ -91,12 +91,19 @@ const organizationTool = await inspectConnection(organizationVars, 'compare_plan
   return Response.json({ tool: 'compare_planned_vs_actual', auth: 'sso', build_sha: 'a'.repeat(40) })
 })
 assert.equal(organizationTool.organization_resource_configured, true)
+assert.equal(organizationTool.organization_resource_variable, 'LOGTO_TOOL_RESOURCE')
 assert.equal(organizationTool.organization_database_configured, true)
+assert.equal(organizationTool.organization_database_variable, 'TOOL_DATABASE_URL')
 assert.equal(organizationTool.anonymous_session_rejected, true)
 assert.equal(organizationTool.anonymous_api_rejected, true)
 assert.equal(organizationTool.deployed_organization_gate, true)
 assert.ok(!JSON.stringify(organizationTool).includes(organizationVars.LOGTO_TOOL_RESOURCE))
 assert.ok(!JSON.stringify(organizationTool).includes(organizationVars.TOOL_DATABASE_URL))
+const coreSettings = inspectConfiguration({ ...vars, LOGTO_AUDIENCE: organizationVars.LOGTO_TOOL_RESOURCE, DATABASE_URL: null }, 'compare_planned_vs_actual')
+assert.equal(coreSettings.organization_resource_configured, true)
+assert.equal(coreSettings.organization_resource_variable, 'LOGTO_AUDIENCE')
+assert.equal(coreSettings.organization_database_configured, true)
+assert.equal(coreSettings.organization_database_variable, 'DATABASE_URL')
 for (const secret of ['APP_SECRETS', 'SESSION_SECRET', 'OIDC_CLIENT_SECRET']) {
   const fixture = { ...vars, [secret]: 'distinct-secret-prefix-for-test' }
   const result = await inspectFrontendBundle(fixture, 'https://cpa.orcalabs.mx/health', async (url, options) => {

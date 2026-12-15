@@ -33,4 +33,8 @@ const invalidIssuer = 'fixture-sensitive-value-not-a-url'
 for (const resolve of [resolveAuthConfig, templateConfig, coreConfig]) {
   assert.throws(() => resolve({ OIDC_ISSUER: invalidIssuer }), error => error.message.includes('URL') && !error.message.includes(invalidIssuer), 'invalid issuer errors must not echo environment values')
 }
+const resource = 'https://cpa.fixture.invalid/api'
+assert.equal(resolveAuthConfig({ ...logto, LOGTO_AUDIENCE: resource }).organizationResource, resource)
+assert.equal(resolveAuthConfig({ ...logto, LOGTO_AUDIENCE: resource, LOGTO_TOOL_RESOURCE: ' ' }).organizationResource, resource)
+assert.equal(resolveAuthConfig({ ...logto, LOGTO_AUDIENCE: resource, LOGTO_TOOL_RESOURCE: 'https://cpa-specific.fixture.invalid/api' }).organizationResource, 'https://cpa-specific.fixture.invalid/api')
 console.log('SSO configuration: Logto aliases, OIDC precedence, partial config, required production SSO and secure cookies PASS')

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
-import { runtimePlan, configureCentralKey, consumerActivationReady, missingRuntimeSecrets, configureRuntimeSecrets } from './prepare_railway_tool.js'
+import { runtimePlan, configureCentralKey, consumerActivationReady, missingRuntimeSecrets, configureRuntimeSecrets, requireOrganizationSettings } from './prepare_railway_tool.js'
 import { deploymentConfigurationReady, stateDirectoryIsPersistent } from './inspect_railway_tool.js'
 import { deploymentIsCurrent } from './wait_tool_deployment.js'
 
 const tool = 'compare_planned_vs_actual'
+const resource = 'https://cpa.fixture.invalid/api'
+assert.throws(() => requireOrganizationSettings({}), /missing_logto_audience/)
+assert.throws(() => requireOrganizationSettings({ LOGTO_AUDIENCE: resource, DATABASE_URL: ' ' }), /missing_database_url/)
+assert.doesNotThrow(() => requireOrganizationSettings({ LOGTO_AUDIENCE: resource, DATABASE_URL: null }), 'presence of sealed PostgreSQL secret is enough for the configuration check')
+assert.doesNotThrow(() => requireOrganizationSettings({ LOGTO_TOOL_RESOURCE: resource, TOOL_DATABASE_URL: 'postgres://fixture/db' }))
 const activationConnection = { central_api_key_works: true, health_url: 'https://cpa.orcalabs.mx/health' }
 const registered = { id: tool, kind: 'federated', url: 'https://cpa.orcalabs.mx', healthUrl: activationConnection.health_url, health: { state: 'up' } }
 assert.equal(consumerActivationReady({ tools: [registered] }, tool, activationConnection), true)

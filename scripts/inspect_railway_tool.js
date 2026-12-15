@@ -7,6 +7,7 @@ import { connect as connectTls } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { resolveAuthConfig } from '../src/tool-auth/oidc-config.js'
 import { parseRoleMap, mapRoles } from '../src/tool-auth/role-mapping.js'
+import { organizationSettings } from '../src/tool-organization-config.js'
 
 const CENTRAL_API = 'https://api-events.orcalabs.mx/api/v1'
 const CONSUMES = { compare_planned_vs_actual: 'ERP_SALES_PERIOD_CLOSED', track_project_progress: 'KPI_REPORT_GENERATED' }
@@ -32,6 +33,7 @@ export function inspectConfiguration (variables, toolId, configuredHealthUrl = '
   const claimReadable = variables.OIDC_ROLES_CLAIM === undefined || typeof variables.OIDC_ROLES_CLAIM === 'string'
   const mapReadable = variables.ROLE_MAP === undefined || typeof variables.ROLE_MAP === 'string'
   const mappings = mapReadable ? parseRoleMap(variables.ROLE_MAP) : null
+  const { resource, database } = organizationSettings(variables)
   return {
     tool: toolId,
     api_url_configured: configured(variables, 'ISOTOOLS_API_URL'),
@@ -43,8 +45,10 @@ export function inspectConfiguration (variables, toolId, configuredHealthUrl = '
     dockerfile_matches: !variables.RAILWAY_DOCKERFILE_PATH || variables.RAILWAY_DOCKERFILE_PATH === `Docker/${toolId}.Dockerfile`,
     open_mode_configured: !configured(variables, 'OIDC_ISSUER') && !configured(variables, 'ISSUER_ENDPOINT') && !configured(variables, 'TOOL_API_KEY'),
     sso_configured: ssoConfigured,
-    organization_resource_configured: configured(variables, 'LOGTO_TOOL_RESOURCE'),
-    organization_database_configured: configured(variables, 'TOOL_DATABASE_URL'),
+    organization_resource_configured: resource !== null,
+    organization_resource_variable: resource?.name ?? null,
+    organization_database_configured: database !== null,
+    organization_database_variable: database?.name ?? null,
     sso_missing_variables: [['OIDC_ISSUER', 'ISSUER_ENDPOINT'], ['OIDC_CLIENT_ID', 'APP_ID'], ['OIDC_CLIENT_SECRET', 'APP_SECRETS'], ['OIDC_REDIRECT_URI'], ['SESSION_SECRET']].filter(names => !names.some(name => configured(variables, name))).map(names => names.join('/')),
     redirect_uri_matches: variables.OIDC_REDIRECT_URI === `${TOOL_ORIGINS[toolId]}/auth/callback`,
     session_secret_configured: configured(variables, 'SESSION_SECRET'),

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import pg from 'pg'
-import { createToolOrganizationStore } from '../src/services/toolOrganizationStore.js'
 
 const database = new URL(process.env.ISOTOOLS_QA_DATABASE_URL)
 assert.ok(['127.0.0.1', 'localhost'].includes(database.hostname) && database.pathname === '/isotools_test')
@@ -19,11 +19,14 @@ const jwk = { ...await exportJWK(keys.publicKey), alg: 'RS256', kid: 'qa' }
 const temp = await mkdtemp(path.join(os.tmpdir(), 'isotools-organization-'))
 const db = new pg.Client({ connectionString: database.href })
 await db.connect()
+const schema = `tool_org_${randomBytes(8).toString('hex')}`
+const serviceDatabase = new URL(database)
+serviceDatabase.searchParams.set('options', `-c search_path=${schema}`)
 let runtime
 const server = createServer((req, res) => runtime.app(req, res))
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const base = `http://127.0.0.1:${server.address().port}`
-Object.assign(process.env, { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: 'fixture-secret', OIDC_REDIRECT_URI: `${base}/auth/callback`, SESSION_SECRET: 'fixture-session-secret-long-enough', LOGTO_TOOL_RESOURCE: audience })
+Object.assign(process.env, { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: 'fixture-secret', OIDC_REDIRECT_URI: `${base}/auth/callback`, SESSION_SECRET: 'fixture-session-secret-long-enough', LOGTO_AUDIENCE: audience, LOGTO_TOOL_RESOURCE: '' })
 const originalFetch = globalThis.fetch
 let authorization, organizations
 
@@ -62,8 +65,10 @@ async function login (memberships, requested) {
 }
 
 try {
-  await db.query(`CREATE TEMP TABLE subscriptions (organization_id text, tool_name text, status text, current_period_end timestamptz)`)
-  await db.query((await readFile(new URL('../db/tool-organizations.sql', import.meta.url), 'utf8')).replace('CREATE TABLE', 'CREATE TEMP TABLE'))
+  await db.query(`CREATE SCHEMA ${schema}`)
+  await db.query(`SET search_path TO ${schema}`)
+  await db.query('CREATE TABLE subscriptions (organization_id text, tool_name text, status text, current_period_end timestamptz)')
+  await db.query(await readFile(new URL('../db/tool-organizations.sql', import.meta.url), 'utf8'))
   const { createToolApp } = await import('../src/tool-server.js')
   const { runComparePlannedVsActualTool, runTrackProjectProgressTool } = await import('../src/services/compareTrackDemoService.js')
   const dist = path.join(temp, 'dist')
@@ -74,7 +79,6 @@ try {
     ['track_project_progress', 'tpp', 'KPI_REPORT_GENERATED', 'PROJECT_AT_RISK', runTrackProjectProgressTool({ scenario: 'at_risk' })]
   ]) {
     await db.query("INSERT INTO subscriptions VALUES ($1,$3,'active',NOW() + interval '1 day'), ($2,$3,'active',NOW() + interval '1 day')", [orgA, orgB, name])
-    const store = createToolOrganizationStore(db.query.bind(db), name)
     const fixture = { event_id: 'same-event-id', timestamp: '2026-12-14T00:00:00Z', asset_id: 'fixture', event_type: inputType, data: { ...sample.input, organization_id: orgA } }
     const rows = [{ ...fixture, seq: 1, organization_id: orgA, metadata: { organization_id: orgA } }]
     const published = []
@@ -87,7 +91,7 @@ try {
       const cursor = Number(new URL(url).searchParams.get('since_seq'))
       return Response.json({ consumer: tool, consumes: [inputType], next_seq: rows.at(-1).seq, events: rows.filter(row => row.seq > cursor) })
     }
-    runtime = await createToolApp({ NODE_ENV: 'production', TOOL_PAGE_ID: tool, TOOL_STATE_DIR: path.join(temp, name), WEB_DIST_DIR: dist, TOOL_INITIAL_CURSOR: '0', ISOTOOLS_API_KEY: 'fixture-core' }, { organizationStore: store, fetcher })
+    runtime = await createToolApp({ NODE_ENV: 'production', TOOL_PAGE_ID: tool, TOOL_STATE_DIR: path.join(temp, name), WEB_DIST_DIR: dist, TOOL_INITIAL_CURSOR: '0', ISOTOOLS_API_KEY: 'fixture-core', DATABASE_URL: serviceDatabase.href }, { fetcher })
     const bearerA = await access(orgA)
     const session = await login([orgB])
     assert.equal(session.status, 302)
@@ -122,10 +126,13 @@ try {
       assert.equal((await login([orgA], orgB)).status, 403)
     }
     await runtime.stop()
+    runtime = undefined
   }
   console.log('CPA/TPP: OIDC refresh with org, Bearer, empty history, overlapping IDs, quarantine, published org, active/expired subscription and purchase gate PASS')
 } finally {
   await new Promise(resolve => server.close(resolve))
+  await runtime?.stop()
+  await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
   await db.end()
   await rm(temp, { recursive: true, force: true })
   globalThis.fetch = originalFetch

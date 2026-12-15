@@ -12,6 +12,7 @@ import { connectToolOrganizationStore } from './services/toolOrganizationStore.j
 import { runComparePlannedVsActualTool, runTrackProjectProgressTool } from './services/compareTrackDemoService.js'
 import { rateLimit } from './middleware/rateLimit.js'
 import { resolveProjectContext } from './utils/projectContext.js'
+import { organizationSettings } from './tool-organization-config.js'
 
 const toolNames = { compare_planned_vs_actual: 'cpa', track_project_progress: 'tpp' }
 const purchaseUrl = 'https://orcalabs.mx'
@@ -20,9 +21,10 @@ export async function createToolApp (env = process.env, { organizationStore, ver
   const toolId = env.TOOL_PAGE_ID
   if (!TOOL_CONTRACTS[toolId]) throw new Error('TOOL_PAGE_ID must select compare_planned_vs_actual or track_project_progress')
   const tenantMode = Boolean(authConfig?.organizationResource || verifyOrganization)
-  if (env.NODE_ENV === 'production' && !tenantMode) throw new Error('LOGTO_TOOL_RESOURCE is required in production')
-  if (tenantMode && !organizationStore && !env.TOOL_DATABASE_URL) throw new Error('TOOL_DATABASE_URL is required for organization access')
-  const store = tenantMode ? organizationStore || connectToolOrganizationStore(env.TOOL_DATABASE_URL, toolNames[toolId]) : null
+  const databaseUrl = organizationSettings(env).database?.value
+  if (env.NODE_ENV === 'production' && !tenantMode) throw new Error('LOGTO_AUDIENCE is required in production')
+  if (tenantMode && !organizationStore && !databaseUrl) throw new Error('DATABASE_URL is required for organization access')
+  const store = tenantMode ? organizationStore || connectToolOrganizationStore(databaseUrl, toolNames[toolId]) : null
   const verify = tenantMode ? verifyOrganization || createOrganizationVerifier(authConfig) : null
   const enabled = env.TOOL_CONSUMER_ENABLED === 'true'
   const consumer = await createToolConsumer({
