@@ -10,6 +10,10 @@ const fixture = (repo, branch) => async (url, options) => {
   assert.equal(options.headers['Project-Access-Token'], token)
   const request = JSON.parse(options.body)
   assert.ok(request.query.startsWith('query ') && !request.query.includes('mutation'))
+  if (request.query.startsWith('query PostgresConnectivity')) {
+    assert.match(request.query, /tcpProxies.*\{ id \}/)
+    return Response.json({ data: { tcpProxies: [] } })
+  }
   assert.ok(request.query.includes('decryptVariables: false'))
   return Response.json({ data: { environment: {
     config: { services: { [variables.RAILWAY_SERVICE_ID]: { source: { repo, branch }, variables: { PRIVATE: privateValue } } } },
@@ -24,6 +28,7 @@ const linked = await inspectDeploymentSource(variables, token, fixture('Guillerm
 assert.equal(linked.main_push_may_deploy, true)
 assert.equal(linked.central_api_service_in_environment, true)
 assert.equal(linked.postgres_service_in_environment, true)
+assert.equal(linked.postgres_public_proxy_configured, false)
 assert.doesNotMatch(JSON.stringify(linked), /Postgres-Production|central-id-never-print|database-id-never-print/)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('GuillermoMottu/IsoTools', undefined))).main_push_may_deploy, null)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('HTTPS://github.com/guillermomottu/IsoTools.git', 'main'))).main_push_may_deploy, true)

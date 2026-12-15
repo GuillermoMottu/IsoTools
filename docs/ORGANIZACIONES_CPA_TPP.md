@@ -11,9 +11,37 @@ Los registros del bus y sus evaluaciones se guardan en `tool_organization_record
 3. Coordinar el corte con la rama `codex/organizaciones-core` basada en el CORE oficial. Preparar `ISOTOOLS_CPA_EVENTS_KEY` e `ISOTOOLS_TPP_EVENTS_KEY` para los consumidores internos de confianza, con los permisos del CORE documentados para ese canal. Mantener las credenciales de clientes ligadas a su propia organización. Los primeros contratos pendientes de validar con servicios externos son `PRODUCT_SPEC_UPDATED` de MPS (`ai-iso`) y `MEASUREMENT_BATCH` de IPQ (`tool-vision-followups`), ambos con CQM como consumidor declarado en el CORE.
 4. Desplegar en un ambiente de integración primero. Iniciar sesión con Empresa Dummy (`3751swpd4m1z`) en ambas tools y comprobar el historial vacío. Ingresar un cierre de ventas y un KPI de prueba con identidad de esa organización. Confirmar registros y eventos publicados, consultar desde una segunda organización y probar una suscripción vencida que muestre el enlace de contratación. Ejecutar los casos de Stripe en modo prueba y repetir la tabla de validación antes de la visita del 11 de enero de 2027.
 
+## Configuración a cargo de los administradores
+
+### Logto (`pfwk8f`)
+
+En **API resources**, reutilizar el recurso de cada tool si ya existe. Para recursos nuevos, usar `https://cpa.orcalabs.mx/api` para CPA y `https://tpp.orcalabs.mx/api` para TPP. Crear `tool:read` y `tool:write` en ambos recursos. En **Organization template → Organization roles**, asociar los permisos de los recursos al rol de operaciones. En **Organizations → Empresa Dummy → Users**, asignar ese rol a `clienteempresadummy` dentro de `3751swpd4m1z`. El acceso de consulta usa `tool:read`. Conservar los callbacks de las aplicaciones web (`https://cpa.orcalabs.mx/auth/callback` y `https://tpp.orcalabs.mx/auth/callback`).
+
+### PostgreSQL y Railway
+
+1. En la base que usa el CORE para `subscriptions` e `industrial_events`, aplicar [db/tool-organizations.sql](../db/tool-organizations.sql). Usar credenciales de servicio con `CONNECT` a esa base, `USAGE` en `public`, `SELECT` en `public.subscriptions` y `SELECT`, `INSERT`, `UPDATE` en `public.tool_organization_records`. El usuario que aplica la migración debe poder crear la tabla. Los usuarios de las tools solo necesitan consultar suscripciones, leer registros y guardar evaluaciones.
+2. Verificar que la consulta siguiente devuelve dos filas con `vigente = true`.
+
+   ```sql
+   SELECT tool_name, status, current_period_end,
+          status = 'active' AND current_period_end > NOW() AS vigente
+   FROM public.subscriptions
+   WHERE organization_id = '3751swpd4m1z'
+     AND tool_name IN ('cpa', 'tpp')
+   ORDER BY tool_name;
+   ```
+
+3. En Railway, preparar `LOGTO_TOOL_RESOURCE` y `TOOL_DATABASE_URL` para `compare-planned-vs-actual` y `track-project-progress`. Usar el identificador exacto de Logto y guardar la conexión privada del usuario de servicio como variable de Railway. Usar una referencia si la credencial de servicio ya está declarada en el mismo entorno. Dejar la aplicación de variables para el workflow coordinado.
+
+### CORE y verificación
+
+Revisar [la propuesta del CORE](https://github.com/GuillermoMottu/IsoTools/tree/codex/organizaciones-core) con su administrador. Para la prueba, emitir una llave de eventos ligada a `3751swpd4m1z` con `events:read,events:write`, o usar un Bearer de Logto para el recurso de eventos con ese alcance. Las llaves de los consumidores internos de CPA y TPP se preparan por separado con `events:platform` cuando se aplica el cambio del CORE. El workflow reconoce `ISOTOOLS_CPA_EVENTS_KEY` e `ISOTOOLS_TPP_EVENTS_KEY` en los secretos de GitHub.
+
+Tras la configuración, ejecutar `Deploy ORCA tools to Railway` con `tool=all`, `mode=deploy` y `ref=codex/organizaciones-cpa-tpp`. Comprobar el historial inicial de ambas tools con Empresa Dummy antes de publicar entradas marcadas `metadata.test=true`. En el CORE, consultar ambas cadenas por su `correlation_id` y verificar que `PRODUCTION_VARIANCE_DETECTED` y `PROJECT_AT_RISK` conservan `metadata.organization_id = 3751swpd4m1z`. Confirmar los registros desde CPA y TPP y cotejar con una segunda organización de prueba.
+
 ## Evidencia local del 14 de diciembre de 2026
 
 - `scripts/test_tool_organizations.js` ejercitó OIDC con JWKS y JWT firmados de un proveedor simulado, HTTP real y un PostgreSQL 17 efímero. Dos organizaciones usaron los mismos IDs; la nueva vio el historial vacío antes de su primer evento. CPA y TPP guardaron y publicaron la organización correcta, rechazaron eventos sin organización o con discrepancias y devolvieron 403 tras el vencimiento de la licencia. El cuerpo de evento con un ID de organización ajeno quedó reemplazado por la identidad del sobre.
 - El CORE se probó con PostgreSQL real y credenciales sintéticas. El ensayo federado recorrió ERP → CPA → CORE y KPI → TPP → CORE por HTTP, con una salida por herramienta y la misma organización de origen. Las pruebas de facturación simularon checkout pagado, renovación, pago fallido, cancelación y reentrega tardía.
 - `api-events.orcalabs.mx` respondió HTTP 200 en salud, mientras `api-central.orcalabs.mx` falló la validación del certificado. El despliegue de ambas tools seguía sirviendo el SHA `b3a2ca2497ddc20f95de0e4d80a001fb752ab649`.
-- El código queda en ramas locales. La prueba con la cuenta real y el despliegue coordinado requieren los recursos y permisos pendientes de Logto, PostgreSQL y CORE. Los accesos de GitHub a `carcamfer/IsoTools` son de lectura.
+- Las ramas de CPA/TPP y del CORE están publicadas en el fork. En el intento [49430156007](https://github.com/GuillermoMottu/IsoTools/actions/runs/49430156007), ambos despliegues se detuvieron durante la preparación por `missing_logto_tool_resource`. La [inspección previa](https://github.com/GuillermoMottu/IsoTools/actions/runs/49429541189) también detectó que falta `TOOL_DATABASE_URL`. La aceptación de los cambios con la cuenta real queda pendiente de esa configuración. Los accesos de GitHub a `carcamfer/IsoTools` son de lectura.

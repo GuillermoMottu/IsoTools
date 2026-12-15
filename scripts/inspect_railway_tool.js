@@ -214,19 +214,21 @@ export function deploymentConfigurationReady (report) {
 }
 
 export async function inspectDeploymentSource (variables, token, fetcher = fetch) {
-  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null, central_api_service_in_environment: null, postgres_service_in_environment: null }
+  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null, central_api_service_in_environment: null, postgres_service_in_environment: null, postgres_public_proxy_configured: null }
   try {
     const { RAILWAY_ENVIRONMENT_ID: environmentId, RAILWAY_PROJECT_ID: projectId, RAILWAY_SERVICE_ID: serviceId } = variables
     if (!token || ![environmentId, projectId, serviceId].every(id => /^[a-f0-9-]{36}$/i.test(id || ''))) return report
+    const request = async (query, parameters) => {
+      const response = await fetcher('https://backboard.railway.com/graphql/v2', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'Project-Access-Token': token },
+        body: JSON.stringify({ query, variables: parameters }), redirect: 'error', signal: AbortSignal.timeout(15000)
+      })
+      if (!response.ok) return null
+      const payload = await response.json()
+      return payload.errors?.length ? null : payload.data
+    }
     const query = 'query ToolDeploymentSource($id: String!, $projectId: String!) { environment(id: $id, projectId: $projectId) { config(decryptVariables: false) serviceInstances(first: 100) { edges { node { serviceId serviceName source { repo image } } } } } }'
-    const response = await fetcher('https://backboard.railway.com/graphql/v2', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Project-Access-Token': token },
-      body: JSON.stringify({ query, variables: { id: environmentId, projectId } }), redirect: 'error', signal: AbortSignal.timeout(15000)
-    })
-    if (!response.ok) return report
-    const payload = await response.json()
-    if (payload.errors?.length) return report
-    const environment = payload.data?.environment
+    const environment = (await request(query, { id: environmentId, projectId }))?.environment
     const services = environment?.serviceInstances?.edges?.map(edge => edge.node) || []
     const instance = services.find(service => service.serviceId === serviceId)
     if (!instance || !Object.hasOwn(instance, 'source')) return report
@@ -236,6 +238,13 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
     const connected = Boolean(repo)
     const repoKnown = typeof repo === 'string' && /^(?:https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+\/?$/i.test(repo)
     const isFork = repoKnown ? repo.replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/i, '').toLowerCase() === 'guillermomottu/isotools' : null
+    const databases = services.filter(service => /postgres/i.test(service.serviceName) || /(?:^|\/)postgres(?:ql|-ssl)?(?::|@|$)/i.test(service.source?.image))
+    let postgresPublicProxy = null
+    if (databases.length === 1) {
+      const proxyQuery = 'query PostgresConnectivity($serviceId: String!, $environmentId: String!) { tcpProxies(serviceId: $serviceId, environmentId: $environmentId) { id } }'
+      const proxy = await request(proxyQuery, { serviceId: databases[0].serviceId, environmentId }).catch(() => null)
+      if (Array.isArray(proxy?.tcpProxies)) postgresPublicProxy = proxy.tcpProxies.length > 0
+    }
     return {
       source_query_succeeded: true,
       github_source_connected: connected,
@@ -243,7 +252,8 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
       main_push_may_deploy: !connected || isFork === false ? false : isFork === true && source?.branch?.trim() ? source.branch === 'main' : null,
       central_api_service_in_environment: services.some(service => service !== instance &&
         (/^(?:isotools|api-events|api-central)$/i.test(service.serviceName) || /(?:^|\/)carcamfer\/isotools(?:\.git)?\/?$/i.test(service.source?.repo))),
-      postgres_service_in_environment: services.some(service => /postgres/i.test(service.serviceName) || /(?:^|\/)postgres(?:ql|-ssl)?(?::|@|$)/i.test(service.source?.image))
+      postgres_service_in_environment: databases.length > 0,
+      postgres_public_proxy_configured: postgresPublicProxy
     }
   } catch { return report }
 }
