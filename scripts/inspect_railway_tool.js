@@ -214,11 +214,11 @@ export function deploymentConfigurationReady (report) {
 }
 
 export async function inspectDeploymentSource (variables, token, fetcher = fetch) {
-  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null }
+  const report = { source_query_succeeded: false, github_source_connected: null, github_source_is_our_fork: null, main_push_may_deploy: null, central_api_service_in_environment: null, postgres_service_in_environment: null }
   try {
     const { RAILWAY_ENVIRONMENT_ID: environmentId, RAILWAY_PROJECT_ID: projectId, RAILWAY_SERVICE_ID: serviceId } = variables
     if (!token || ![environmentId, projectId, serviceId].every(id => /^[a-f0-9-]{36}$/i.test(id || ''))) return report
-    const query = 'query ToolDeploymentSource($id: String!, $projectId: String!) { environment(id: $id, projectId: $projectId) { config(decryptVariables: false) serviceInstances(first: 100) { edges { node { serviceId source { repo image } } } } } }'
+    const query = 'query ToolDeploymentSource($id: String!, $projectId: String!) { environment(id: $id, projectId: $projectId) { config(decryptVariables: false) serviceInstances(first: 100) { edges { node { serviceId serviceName source { repo image } } } } } }'
     const response = await fetcher('https://backboard.railway.com/graphql/v2', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Project-Access-Token': token },
       body: JSON.stringify({ query, variables: { id: environmentId, projectId } }), redirect: 'error', signal: AbortSignal.timeout(15000)
@@ -227,7 +227,8 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
     const payload = await response.json()
     if (payload.errors?.length) return report
     const environment = payload.data?.environment
-    const instance = environment?.serviceInstances?.edges?.find(edge => edge.node.serviceId === serviceId)?.node
+    const services = environment?.serviceInstances?.edges?.map(edge => edge.node) || []
+    const instance = services.find(service => service.serviceId === serviceId)
     if (!instance || !Object.hasOwn(instance, 'source')) return report
     const config = typeof environment.config === 'string' ? JSON.parse(environment.config) : environment.config
     const source = config?.services?.[serviceId]?.source
@@ -235,7 +236,15 @@ export async function inspectDeploymentSource (variables, token, fetcher = fetch
     const connected = Boolean(repo)
     const repoKnown = typeof repo === 'string' && /^(?:https:\/\/github\.com\/)?[\w.-]+\/[\w.-]+\/?$/i.test(repo)
     const isFork = repoKnown ? repo.replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/i, '').toLowerCase() === 'guillermomottu/isotools' : null
-    return { source_query_succeeded: true, github_source_connected: connected, github_source_is_our_fork: connected ? isFork : false, main_push_may_deploy: !connected || isFork === false ? false : isFork === true && source?.branch?.trim() ? source.branch === 'main' : null }
+    return {
+      source_query_succeeded: true,
+      github_source_connected: connected,
+      github_source_is_our_fork: connected ? isFork : false,
+      main_push_may_deploy: !connected || isFork === false ? false : isFork === true && source?.branch?.trim() ? source.branch === 'main' : null,
+      central_api_service_in_environment: services.some(service => service !== instance &&
+        (/^(?:isotools|api-events|api-central)$/i.test(service.serviceName) || /(?:^|\/)carcamfer\/isotools(?:\.git)?\/?$/i.test(service.source?.repo))),
+      postgres_service_in_environment: services.some(service => /postgres/i.test(service.serviceName) || /(?:^|\/)postgres(?:ql|-ssl)?(?::|@|$)/i.test(service.source?.image))
+    }
   } catch { return report }
 }
 

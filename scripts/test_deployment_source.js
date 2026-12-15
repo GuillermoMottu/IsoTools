@@ -13,11 +13,18 @@ const fixture = (repo, branch) => async (url, options) => {
   assert.ok(request.query.includes('decryptVariables: false'))
   return Response.json({ data: { environment: {
     config: { services: { [variables.RAILWAY_SERVICE_ID]: { source: { repo, branch }, variables: { PRIVATE: privateValue } } } },
-    serviceInstances: { edges: [{ node: { serviceId: variables.RAILWAY_SERVICE_ID, source: repo ? { repo } : null } }] }
+    serviceInstances: { edges: [
+      { node: { serviceId: variables.RAILWAY_SERVICE_ID, serviceName: 'compare-planned-vs-actual', source: repo ? { repo } : null } },
+      { node: { serviceId: 'central-id-never-print', serviceName: 'IsoTools', source: { repo: 'carcamfer/IsoTools' } } },
+      { node: { serviceId: 'database-id-never-print', serviceName: 'Postgres-Production', source: { image: 'ghcr.io/railwayapp-templates/postgres-ssl:17' } } }
+    ] }
   } } })
 }
 const linked = await inspectDeploymentSource(variables, token, fixture('GuillermoMottu/IsoTools', 'main'))
 assert.equal(linked.main_push_may_deploy, true)
+assert.equal(linked.central_api_service_in_environment, true)
+assert.equal(linked.postgres_service_in_environment, true)
+assert.doesNotMatch(JSON.stringify(linked), /Postgres-Production|central-id-never-print|database-id-never-print/)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('GuillermoMottu/IsoTools', undefined))).main_push_may_deploy, null)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('HTTPS://github.com/guillermomottu/IsoTools.git', 'main'))).main_push_may_deploy, true)
 assert.equal((await inspectDeploymentSource(variables, token, fixture('unknown-repository-format', 'main'))).main_push_may_deploy, null)
