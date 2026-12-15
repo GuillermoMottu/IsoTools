@@ -41,6 +41,8 @@ export function inspectConfiguration (variables, toolId, configuredHealthUrl = '
     dockerfile_matches: !variables.RAILWAY_DOCKERFILE_PATH || variables.RAILWAY_DOCKERFILE_PATH === `Docker/${toolId}.Dockerfile`,
     open_mode_configured: !configured(variables, 'OIDC_ISSUER') && !configured(variables, 'ISSUER_ENDPOINT') && !configured(variables, 'TOOL_API_KEY'),
     sso_configured: ssoConfigured,
+    organization_resource_configured: configured(variables, 'LOGTO_TOOL_RESOURCE'),
+    organization_database_configured: configured(variables, 'TOOL_DATABASE_URL'),
     sso_missing_variables: [['OIDC_ISSUER', 'ISSUER_ENDPOINT'], ['OIDC_CLIENT_ID', 'APP_ID'], ['OIDC_CLIENT_SECRET', 'APP_SECRETS'], ['OIDC_REDIRECT_URI'], ['SESSION_SECRET']].filter(names => !names.some(name => configured(variables, name))).map(names => names.join('/')),
     redirect_uri_matches: variables.OIDC_REDIRECT_URI === `${TOOL_ORIGINS[toolId]}/auth/callback`,
     session_secret_configured: configured(variables, 'SESSION_SECRET'),
@@ -92,10 +94,12 @@ export async function inspectConnection (variables, toolId, configuredHealthUrl 
       const session = await fetcher(new URL('/auth/me', report.health_url).href, { redirect: 'error', signal: AbortSignal.timeout(15000) })
       const description = await session.json()
       report.deployed_auth_mode_open = session.ok && description.mode === 'open'
-      report.anonymous_session_rejected = session.status === 401 && description.mode === 'sso' && description.authenticated === false
+      report.anonymous_session_rejected = session.status === 401 &&
+        ((description.mode === 'sso' && description.authenticated === false) || description.error === 'organization_required')
       const api = await fetcher(new URL('/api/tool/status', report.health_url).href, { redirect: 'error', signal: AbortSignal.timeout(15000) })
       const apiBody = await api.json()
-      report.anonymous_api_rejected = api.status === 401 && apiBody.error === 'authentication_required'
+      report.deployed_organization_gate = api.status === 401 && apiBody.error === 'organization_token_required'
+      report.anonymous_api_rejected = report.deployed_organization_gate || (api.status === 401 && apiBody.error === 'authentication_required')
     } catch { report.health_connection_failed = true }
   }
   return report
@@ -319,7 +323,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `\n### ${report.tool}\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`)
     if (report.health_url && process.env.GITHUB_ENV) await appendFile(process.env.GITHUB_ENV, `HEALTH_URL=${report.health_url}\n`)
     if (process.argv.includes('--require-deploy-config') && !deploymentConfigurationReady(report)) throw new Error('deployment_configuration_incomplete')
-    if (process.argv.includes('--require-deployed-tool') && (!report.deployed_tool_identity_matches || !report.deployed_auth_mode_sso || !report.anonymous_session_rejected || !report.anonymous_api_rejected || report.deployed_build_sha !== process.env.GITHUB_SHA)) throw new Error('deployed_tool_verification_failed')
+    if (process.argv.includes('--require-deployed-tool') && (!report.deployed_tool_identity_matches || !report.deployed_auth_mode_sso || !report.anonymous_session_rejected || !report.deployed_organization_gate || report.deployed_build_sha !== process.env.GITHUB_SHA)) throw new Error('deployed_tool_verification_failed')
     if (process.argv.includes('--require-deployed-tool') && (!report.frontend_bundle_checked || report.frontend_key_leak !== false || !report.frontend_actual_key_checked || !report.frontend_actual_client_secret_checked || !report.frontend_actual_session_secret_checked)) throw new Error('frontend_bundle_unsafe_or_unverified')
   } catch (error) {
     const safe = ['missing_workflow_configuration', 'railway_variables_query_failed', 'deployment_configuration_incomplete', 'deployed_tool_verification_failed', 'frontend_bundle_unsafe_or_unverified', 'invalid_configuration_response', 'invalid_health_url'].includes(error.message) ? error.message : 'railway_inspection_failed'

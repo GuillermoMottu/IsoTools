@@ -13,6 +13,8 @@ assert.equal(report.health_url, 'https://fixture.up.railway.app/health')
 assert.equal(report.deployed_tool_identity_matches, true)
 assert.equal(report.deployed_auth_mode_open, true)
 assert.equal(report.sso_configured, true)
+assert.equal(report.organization_resource_configured, false)
+assert.equal(report.organization_database_configured, false)
 assert.deepEqual(report.sso_missing_variables, [])
 assert.equal(report.tool_api_key_configured, false)
 assert.equal(report.redirect_uri_matches, true)
@@ -81,6 +83,20 @@ const protectedTool = await inspectConnection(vars, 'compare_planned_vs_actual',
 assert.equal(protectedTool.deployed_auth_mode_sso, true)
 assert.equal(protectedTool.anonymous_session_rejected, true)
 assert.equal(protectedTool.anonymous_api_rejected, true)
+assert.equal(protectedTool.deployed_organization_gate, false)
+const organizationVars = { ...vars, LOGTO_TOOL_RESOURCE: 'https://org-resource.fixture.invalid', TOOL_DATABASE_URL: 'postgres://database-fixture-secret@database.fixture.invalid' }
+const organizationTool = await inspectConnection(organizationVars, 'compare_planned_vs_actual', '', async url => {
+  if (url.endsWith('/auth/me')) return Response.json({ error: 'organization_required' }, { status: 401 })
+  if (url.endsWith('/api/tool/status')) return Response.json({ error: 'organization_token_required' }, { status: 401 })
+  return Response.json({ tool: 'compare_planned_vs_actual', auth: 'sso', build_sha: 'a'.repeat(40) })
+})
+assert.equal(organizationTool.organization_resource_configured, true)
+assert.equal(organizationTool.organization_database_configured, true)
+assert.equal(organizationTool.anonymous_session_rejected, true)
+assert.equal(organizationTool.anonymous_api_rejected, true)
+assert.equal(organizationTool.deployed_organization_gate, true)
+assert.ok(!JSON.stringify(organizationTool).includes(organizationVars.LOGTO_TOOL_RESOURCE))
+assert.ok(!JSON.stringify(organizationTool).includes(organizationVars.TOOL_DATABASE_URL))
 for (const secret of ['APP_SECRETS', 'SESSION_SECRET', 'OIDC_CLIENT_SECRET']) {
   const fixture = { ...vars, [secret]: 'distinct-secret-prefix-for-test' }
   const result = await inspectFrontendBundle(fixture, 'https://cpa.orcalabs.mx/health', async (url, options) => {
