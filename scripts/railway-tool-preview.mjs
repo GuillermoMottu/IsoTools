@@ -205,20 +205,25 @@ function applyVerifiedPlan (cli, target, privatePlan, count) {
 
 async function verifyHealth (toolId, domain, target, deploymentId) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    if (deploymentId) {
-      const { deployment } = await railwayQuery(`query ($id: String!) {
-        deployment(id: $id) { environmentId serviceId status }
-      }`, { id: deploymentId })
-      if (deployment?.environmentId !== target.environmentId || deployment.serviceId !== target.serviceId) {
-        throw new Error('El despliegue informado no corresponde al servicio autorizado')
+    const { environment } = await railwayQuery(`query ($projectId: String!, $environmentId: String!) {
+      environment(id: $environmentId, projectId: $projectId) {
+        serviceInstances(first: 100) {
+          pageInfo { hasNextPage }
+          edges { node { serviceId latestDeployment { id status } activeDeployments { id status } } }
+        }
       }
-      if (!activeDeployments.has(deployment.status) && deployment.status !== 'SUCCESS') {
-        throw new Error('Railway no dejó el despliegue de la tool en estado exitoso')
-      }
-      if (deployment.status !== 'SUCCESS') {
-        await delay(10_000)
-        continue
-      }
+    }`, { projectId: target.projectId, environmentId: target.environmentId })
+    const service = nodes(environment?.serviceInstances).find(service => service.serviceId === target.serviceId)
+    if (!service) throw new Error('No se pudo localizar el servicio autorizado para verificar el despliegue')
+    const deployment = deploymentId
+      ? [service.latestDeployment, ...service.activeDeployments].find(candidate => candidate?.id === deploymentId)
+      : service.latestDeployment
+    if (deployment && !activeDeployments.has(deployment.status) && deployment.status !== 'SUCCESS') {
+      throw new Error('Railway no dejó el despliegue de la tool en estado exitoso')
+    }
+    if (deployment?.status !== 'SUCCESS') {
+      if (attempt < 29) await delay(10_000)
+      continue
     }
     const response = await fetch(`https://${domain}/health`, { redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null)
     const body = response?.status === 200 ? await response.json().catch(() => null) : null
@@ -228,7 +233,7 @@ async function verifyHealth (toolId, domain, target, deploymentId) {
     }
     if (attempt < 29) await delay(10_000)
   }
-  throw new Error('El endpoint de la tool no confirmó HTTP 200 antes de terminar la espera')
+  throw new Error('No se confirmó el despliegue exitoso y HTTP 200 de la tool antes de terminar la espera')
 }
 
 async function preview (toolId, operation = 'plan') {
@@ -266,7 +271,9 @@ async function preview (toolId, operation = 'plan') {
       if (await waitForIdleEnvironment(target) !== saved.configEtag) {
         throw new Error('El entorno cambió después de generar el plan. Aplicación detenida.')
       }
-      const deploymentId = applyVerifiedPlan(cli, target, privatePlan, count)
+      let deploymentId
+      if (count || saved.claim) deploymentId = applyVerifiedPlan(cli, target, privatePlan, count)
+      else console.log('El plan ya está aplicado. No hay cambios ni propiedad pendientes.')
       await verifyHealth(toolId, tool.domain, target, deploymentId)
     }
   } finally {
