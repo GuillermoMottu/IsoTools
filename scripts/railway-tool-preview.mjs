@@ -203,6 +203,12 @@ function applyVerifiedPlan (cli, target, privatePlan, count) {
   return applied.deploymentId
 }
 
+export function deploymentForHealth (service, deploymentId) {
+  const deployments = [service.latestDeployment, ...service.activeDeployments]
+  // An IaC operation can return a deployment ID not exposed by the service instance.
+  return deployments.find(candidate => deploymentId && candidate?.id === deploymentId) ?? service.latestDeployment
+}
+
 async function verifyHealth (toolId, domain, target, deploymentId) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const { environment } = await railwayQuery(`query ($projectId: String!, $environmentId: String!) {
@@ -215,13 +221,11 @@ async function verifyHealth (toolId, domain, target, deploymentId) {
     }`, { projectId: target.projectId, environmentId: target.environmentId })
     const service = nodes(environment?.serviceInstances).find(service => service.serviceId === target.serviceId)
     if (!service) throw new Error('No se pudo localizar el servicio autorizado para verificar el despliegue')
-    const deployment = deploymentId
-      ? [service.latestDeployment, ...service.activeDeployments].find(candidate => candidate?.id === deploymentId)
-      : service.latestDeployment
+    const deployment = deploymentForHealth(service, deploymentId)
     if (deployment && !activeDeployments.has(deployment.status) && deployment.status !== 'SUCCESS') {
       throw new Error('Railway no dejó el despliegue de la tool en estado exitoso')
     }
-    if (deployment?.status !== 'SUCCESS') {
+    if (deployment?.status !== 'SUCCESS' || service.activeDeployments.some(item => activeDeployments.has(item.status))) {
       if (attempt < 29) await delay(10_000)
       continue
     }

@@ -1,11 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { validatePlan } from './railway-tool-preview.mjs'
+import { deploymentForHealth, validatePlan } from './railway-tool-preview.mjs'
 import cpa, { partial as cpaName } from '../.railway/cpa/railway.ts'
 import tpp, { partial as tppName } from '../.railway/tpp/railway.ts'
 
 const context = { projectId: 'project', projectName: 'fixture', environmentId: 'environment' }
 const volume = { name: 'fixture-data', region: 'fixture-region', sizeMB: 512, mountPath: '/data' }
+
+test('monitors the service instance if the IaC deployment ID is unavailable', () => {
+  const latestDeployment = { id: 'live', status: 'SUCCESS' }
+  const rolling = { id: 'rolling', status: 'DEPLOYING' }
+  const instance = { latestDeployment, activeDeployments: [rolling] }
+  assert.equal(deploymentForHealth(instance, 'rolling'), rolling)
+  assert.equal(deploymentForHealth(instance, 'unlisted-iac-id'), latestDeployment)
+})
 
 for (const [define, name, toolId] of [[cpa, cpaName, 'compare_planned_vs_actual'], [tpp, tppName, 'track_project_progress']]) {
   test(`${toolId} declares just its service and existing storage`, () => {
