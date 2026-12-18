@@ -2,13 +2,15 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 const tools = {
-  compare_planned_vs_actual: { serviceName: 'compare-planned-vs-actual', config: 'cpa/railway.ts' },
-  track_project_progress: { serviceName: 'track-project-progress', config: 'tpp/railway.ts' }
+  compare_planned_vs_actual: { serviceName: 'compare-planned-vs-actual', config: 'cpa/railway.ts', domain: 'cpa.orcalabs.mx' },
+  track_project_progress: { serviceName: 'track-project-progress', config: 'tpp/railway.ts', domain: 'tpp.orcalabs.mx' }
 }
+const activeDeployments = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'NEEDS_APPROVAL', 'QUEUED', 'REMOVING', 'WAITING'])
 const configDirectory = new URL('../.railway/', import.meta.url)
 const defaults = {
   build: { buildEnvironment: 'V3', buildCommand: '', watchPatterns: [] },
@@ -102,7 +104,7 @@ function nodes (connection) {
   return connection.edges.map(edge => edge.node)
 }
 
-async function verifiedTarget (serviceName) {
+async function verifiedTarget ({ serviceName, domain }, requirePublicDomain) {
   const { projectToken } = await railwayQuery('query { projectToken { projectId environmentId } }')
   if (!projectToken?.projectId || !projectToken.environmentId) throw new Error('El token no identifica un entorno')
   const { project, environment } = await railwayQuery(`query ($projectId: String!, $environmentId: String!) {
@@ -111,7 +113,7 @@ async function verifiedTarget (serviceName) {
       config(decryptVariables: false)
       serviceInstances(first: 100) {
         pageInfo { hasNextPage }
-        edges { node { serviceId serviceName railwayConfigFile } }
+        edges { node { serviceId serviceName railwayConfigFile domains { customDomains { domain } } } }
       }
       volumeInstances(first: 100) {
         pageInfo { hasNextPage }
@@ -123,6 +125,9 @@ async function verifiedTarget (serviceName) {
   if (!project?.name || services.length !== 1) throw new Error('El entorno no identifica de forma única la tool esperada')
 
   const [service] = services
+  if (requirePublicDomain && !service.domains?.customDomains?.some(record => record.domain === domain)) {
+    throw new Error('El token no apunta al servicio asociado al dominio público esperado')
+  }
   const volumes = nodes(environment.volumeInstances).filter(volume => volume.serviceId === service.serviceId && !volume.deletedAt)
   if (volumes.length !== 1 || volumes[0].isPendingDeletion) {
     throw new Error('La tool no tiene un único volumen activo y estable que se pueda preservar')
@@ -139,14 +144,99 @@ async function verifiedTarget (serviceName) {
   if (service.railwayConfigFile?.trim()) {
     throw new Error('Railway mantiene una ruta de Config as Code en esta tool. El plan IaC requiere retirar esa ruta en el servicio.')
   }
-  return { ...projectToken, projectName: project.name, serviceName, volume: { name: existing.volume.name, region, sizeMB, mountPath } }
+  return { ...projectToken, projectName: project.name, serviceName, serviceId: service.serviceId,
+    volume: { name: existing.volume.name, region, sizeMB, mountPath } }
 }
 
-async function preview (toolId) {
+async function waitForIdleEnvironment (target) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const data = await railwayQuery(`query ($projectId: String!, $environmentId: String!) {
+      environmentStagedChanges(environmentId: $environmentId) { status patch(decryptVariables: false) }
+      environment(id: $environmentId, projectId: $projectId) {
+        configEtag
+        serviceInstances(first: 100) {
+          pageInfo { hasNextPage }
+          edges { node { latestDeployment { status } activeDeployments { status } } }
+        }
+      }
+    }`, { projectId: target.projectId, environmentId: target.environmentId })
+    const staged = data.environmentStagedChanges
+    const patch = typeof staged?.patch === 'string' ? JSON.parse(staged.patch) : staged?.patch
+    if (staged?.status === 'APPLYING' || (staged?.status === 'STAGED' && patch && Object.keys(patch).length)) {
+      throw new Error('Hay cambios pendientes en el entorno compartido. Aplicación detenida.')
+    }
+    if (!data.environment?.configEtag || !['STAGED', 'COMMITTED'].includes(staged?.status)) {
+      throw new Error('No se pudo confirmar el estado de cambios pendientes del entorno')
+    }
+    const busy = nodes(data.environment.serviceInstances).some(service =>
+      [service.latestDeployment, ...service.activeDeployments].some(deployment => activeDeployments.has(deployment?.status)))
+    if (!busy) return data.environment.configEtag
+    if (attempt === 0) console.log('Hay un despliegue en curso en el entorno. Esperando antes de continuar.')
+    if (attempt < 29) await delay(10_000)
+  }
+  throw new Error('El entorno sigue desplegando. Aplicación detenida.')
+}
+
+function applyVerifiedPlan (cli, target, privatePlan, count) {
+  let output
+  try {
+    output = execFileSync(cli, ['config', 'apply', '--project', target.projectId, '--environment', target.environmentId,
+      '--plan', privatePlan, '--yes', '--json'], {
+      cwd: configDirectory, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, maxBuffer: 16 * 1024 * 1024
+    })
+  } catch (error) {
+    const diagnostic = `${error.stderr ?? ''}\n${error.stdout ?? ''}`
+    if (/unauthori[sz]ed|forbidden|permission|not allowed|admin access/i.test(diagnostic)) {
+      throw new Error('Railway rechazó el permiso para aplicar el plan de esta tool')
+    }
+    if (/environment changed since|stale.*environment|etag.*(?:changed|mismatch)/i.test(diagnostic)) {
+      throw new Error('El entorno cambió desde la vista previa. Railway rechazó el plan fijado.')
+    }
+    throw new Error('Railway no confirmó el resultado de la aplicación. Verificar el estado antes de reintentar.')
+  }
+  const applied = JSON.parse(output)
+  if (applied.status === 'staged') throw new Error('Railway dejó el cambio en borrador en el entorno compartido')
+  if (applied.status !== 'applied' && !(applied.status === 'noop' && count === 0)) {
+    throw new Error('Railway no confirmó que todos los cambios se hayan aplicado')
+  }
+  console.log(applied.status === 'applied' ? 'Railway aceptó y aplicó el plan fijado.' : 'Railway confirmó que el plan no tenía cambios por aplicar.')
+  return applied.deploymentId
+}
+
+async function verifyHealth (toolId, domain, target, deploymentId) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (deploymentId) {
+      const { deployment } = await railwayQuery(`query ($id: String!) {
+        deployment(id: $id) { environmentId serviceId status }
+      }`, { id: deploymentId })
+      if (deployment?.environmentId !== target.environmentId || deployment.serviceId !== target.serviceId) {
+        throw new Error('El despliegue informado no corresponde al servicio autorizado')
+      }
+      if (!activeDeployments.has(deployment.status) && deployment.status !== 'SUCCESS') {
+        throw new Error('Railway no dejó el despliegue de la tool en estado exitoso')
+      }
+      if (deployment.status !== 'SUCCESS') {
+        await delay(10_000)
+        continue
+      }
+    }
+    const response = await fetch(`https://${domain}/health`, { redirect: 'error', signal: AbortSignal.timeout(5000) }).catch(() => null)
+    const body = response?.status === 200 ? await response.json().catch(() => null) : null
+    if (body?.tool === toolId) {
+      console.log(`${domain}/health: HTTP 200, identidad de la tool verificada.`)
+      return
+    }
+    if (attempt < 29) await delay(10_000)
+  }
+  throw new Error('El endpoint de la tool no confirmó HTTP 200 antes de terminar la espera')
+}
+
+async function preview (toolId, operation = 'plan') {
   const tool = Object.hasOwn(tools, toolId) && tools[toolId]
   const cli = process.env.TOOL_RAILWAY_CLI
-  if (!tool || !cli) throw new Error('Falta seleccionar CPA o TPP y el CLI fijado')
-  const target = await verifiedTarget(tool.serviceName)
+  if (!tool || !cli || !['apply', 'plan', 'preflight'].includes(operation)) throw new Error('Falta seleccionar una operación para CPA o TPP y el CLI fijado')
+  const target = await verifiedTarget(tool, operation !== 'plan')
+  if (operation === 'preflight') await waitForIdleEnvironment(target)
   const directory = mkdtempSync(join(tmpdir(), 'railway-tool-preview-'))
   try {
     const privatePlan = join(directory, 'plan.json')
@@ -169,8 +259,16 @@ async function preview (toolId) {
       if (/failed to .*evaluate|requires Railway CLI|Missing verified Railway target/i.test(diagnostic)) throw new Error('El CLI no pudo evaluar el archivo IaC para el entorno verificado')
       throw new Error('Railway no pudo completar la vista previa de solo lectura')
     }
-    const count = validatePlan(JSON.parse(output), JSON.parse(readFileSync(privatePlan, 'utf8')), target, toolId)
+    const saved = JSON.parse(readFileSync(privatePlan, 'utf8'))
+    const count = validatePlan(JSON.parse(output), saved, target, toolId)
     console.log(`${toolId} · Actualizaciones del servicio: ${count}. Borrados: 0. Cambios de volumen: 0. Otros servicios afectados: 0.`)
+    if (operation === 'apply') {
+      if (await waitForIdleEnvironment(target) !== saved.configEtag) {
+        throw new Error('El entorno cambió después de generar el plan. Aplicación detenida.')
+      }
+      const deploymentId = applyVerifiedPlan(cli, target, privatePlan, count)
+      await verifyHealth(toolId, tool.domain, target, deploymentId)
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -178,7 +276,7 @@ async function preview (toolId) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    await preview(process.argv[2])
+    await preview(process.argv[2], process.argv[3])
   } catch (error) {
     console.error(error instanceof SyntaxError || error instanceof TypeError ? 'Railway devolvió un formato inesperado' : error.message)
     process.exitCode = 1

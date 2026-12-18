@@ -15,17 +15,22 @@ on:
           - compare_planned_vs_actual
           - track_project_progress
       mode:
-        description: Inspect, deploy, preview Railway IaC, validate, replay, or isolate
+        description: Inspect, deploy, preview/apply Railway IaC, validate, replay, or isolate
         required: true
         default: inspect
         type: choice
         options:
           - inspect
           - plan-iac
+          - apply-iac
           - deploy
           - validate
           - replay
           - isolate
+      confirm_iac:
+        description: To apply the two verified partials, type CPA Y TPP
+        type: string
+        required: false
       confirm_pause:
         description: Permit a bounded CPA/TPP pause with automatic restoration for Logto isolation
         type: boolean
@@ -40,18 +45,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan_iac:
-    name: Railway IaC preview (${{ matrix.tool }})
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'plan-iac'
+  railway_iac:
+    name: Railway IaC (${{ matrix.tool }})
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.mode == 'plan-iac' || (inputs.mode == 'apply-iac' &&
+      github.repository == 'GuillermoMottu/IsoTools' &&
+      github.ref == 'refs/heads/codex/railway-iac-cpa-tpp'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 28
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        tool: ${{ fromJSON(inputs.tool == 'all' && '["compare_planned_vs_actual","track_project_progress"]' || format('["{0}"]', inputs.tool)) }}
+        tool: ${{ fromJSON(inputs.mode == 'apply-iac' && '["both"]' || (inputs.tool == 'all' && '["compare_planned_vs_actual","track_project_progress"]' || format('["{0}"]', inputs.tool))) }}
     steps:
+      - name: Require explicit confirmation for both partials
+        if: matrix.tool == 'both'
+        env:
+          CONFIRM_IAC: ${{ inputs.confirm_iac }}
+          SELECTED_TOOL: ${{ inputs.tool }}
+        run: |
+          if [ "$CONFIRM_IAC" != 'CPA Y TPP' ] || [ "$SELECTED_TOOL" != 'all' ]; then
+            echo '::error::Applying requires selecting all and typing CPA Y TPP.'
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -68,15 +87,25 @@ jobs:
       - name: Test preview constraints
         run: node --test scripts/railway-tool-preview.test.mjs
       - name: Preview CPA
-        if: matrix.tool == 'compare_planned_vs_actual'
+        if: matrix.tool == 'compare_planned_vs_actual' || matrix.tool == 'both'
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_COMPARE_TOKEN || secrets.RAILWAY_TOKEN }}
-        run: node scripts/railway-tool-preview.mjs compare_planned_vs_actual
+        run: node scripts/railway-tool-preview.mjs compare_planned_vs_actual ${{ matrix.tool == 'both' && 'preflight' || 'plan' }}
       - name: Preview TPP
-        if: matrix.tool == 'track_project_progress'
+        if: matrix.tool == 'track_project_progress' || matrix.tool == 'both'
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TRACK_TOKEN || secrets.RAILWAY_TOKEN }}
-        run: node scripts/railway-tool-preview.mjs track_project_progress
+        run: node scripts/railway-tool-preview.mjs track_project_progress ${{ matrix.tool == 'both' && 'preflight' || 'plan' }}
+      - name: Apply verified CPA plan and check health
+        if: matrix.tool == 'both'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_COMPARE_TOKEN || secrets.RAILWAY_TOKEN }}
+        run: node scripts/railway-tool-preview.mjs compare_planned_vs_actual apply
+      - name: Apply verified TPP plan and check health
+        if: matrix.tool == 'both'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TRACK_TOKEN || secrets.RAILWAY_TOKEN }}
+        run: node scripts/railway-tool-preview.mjs track_project_progress apply
 
   deploy_compare:
     name: deploy compare_planned_vs_actual

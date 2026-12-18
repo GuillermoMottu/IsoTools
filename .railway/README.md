@@ -5,3 +5,7 @@ En **Deploy ORCA tools to Railway**, elige la rama de migración, `mode: plan-ia
 El job lee el volumen montado de la tool y lo pasa al archivo IaC con su nombre, región, capacidad y ruta actuales. El plan temporal se elimina en el runner. El job exige que cualquier diferencia sea un ajuste previsto de build o arranque de esa tool y falla si cambia su volumen, su colocación o cualquier otro servicio.
 
 Si el servicio tiene una ruta de Config as Code guardada, Railway bloquea la vista previa IaC hasta que se retire esa ruta en el servicio. Esta rama conserva los TOML y no cambia el flujo de despliegue existente.
+
+## Aplicación manual
+
+En `GuillermoMottu/IsoTools`, desde `codex/railway-iac-cpa-tpp`, selecciona `mode: apply-iac`, `tool: all` y confirma con `CPA Y TPP`. El workflow verifica ambos planes antes de aplicar y ejecuta las dos operaciones en serie. Para cada tool genera y valida un plan nuevo, verifica que el entorno esté libre de cambios pendientes o despliegues en curso y aplica ese plan fijado sin confirmación destructiva. Al terminar, comprueba HTTP 200 y la identidad de la tool en su `/health` público.
