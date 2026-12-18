@@ -15,12 +15,13 @@ on:
           - compare_planned_vs_actual
           - track_project_progress
       mode:
-        description: Inspect, deploy, publish marked QA or replay existing inputs read-only
+        description: Inspect, deploy, preview Railway IaC, validate, replay, or isolate
         required: true
         default: inspect
         type: choice
         options:
           - inspect
+          - plan-iac
           - deploy
           - validate
           - replay
@@ -39,6 +40,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan_iac:
+    name: Railway IaC preview (${{ matrix.tool }})
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'plan-iac'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: ${{ fromJSON(inputs.tool == 'all' && '["compare_planned_vs_actual","track_project_progress"]' || format('["{0}"]', inputs.tool)) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install pinned IaC SDK and CLI
+        run: |
+          npm ci --prefix .railway --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/railway-iac-cli" --no-save @railway/cli@5.90.8
+          railway_cli="$RUNNER_TEMP/railway-iac-cli/node_modules/@railway/cli/bin/railway"
+          "$railway_cli" --version
+          echo "TOOL_RAILWAY_CLI=$railway_cli" >> "$GITHUB_ENV"
+      - name: Test preview constraints
+        run: node --test scripts/railway-tool-preview.test.mjs
+      - name: Preview CPA
+        if: matrix.tool == 'compare_planned_vs_actual'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_COMPARE_TOKEN || secrets.RAILWAY_TOKEN }}
+        run: node scripts/railway-tool-preview.mjs compare_planned_vs_actual
+      - name: Preview TPP
+        if: matrix.tool == 'track_project_progress'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TRACK_TOKEN || secrets.RAILWAY_TOKEN }}
+        run: node scripts/railway-tool-preview.mjs track_project_progress
+
   deploy_compare:
     name: deploy compare_planned_vs_actual
     runs-on: ubuntu-latest

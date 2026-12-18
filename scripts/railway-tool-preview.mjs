@@ -1,0 +1,186 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
+
+const tools = {
+  compare_planned_vs_actual: { serviceName: 'compare-planned-vs-actual', config: 'cpa/railway.ts' },
+  track_project_progress: { serviceName: 'track-project-progress', config: 'tpp/railway.ts' }
+}
+const configDirectory = new URL('../.railway/', import.meta.url)
+const defaults = {
+  build: { buildEnvironment: 'V3', buildCommand: '', watchPatterns: [] },
+  deploy: { ipv6EgressEnabled: false, restartPolicyMaxRetries: 10, runtime: 'V2', sleepApplication: false, useLegacyStacker: false }
+}
+
+function normalizedSettings (part, input) {
+  const settings = { ...input }
+  for (const [key, value] of Object.entries(defaults[part])) {
+    if (isDeepStrictEqual(settings[key], value)) delete settings[key]
+  }
+  if (part === 'build') {
+    for (const key of Object.keys(settings)) {
+      if (settings[key] === null) delete settings[key]
+    }
+  } else if (settings.multiRegionConfig) {
+    settings.multiRegionConfig = Object.fromEntries(Object.entries(settings.multiRegionConfig).map(([region, config]) => {
+      if (config?.stackerAssignment !== null) return [region, config]
+      const { stackerAssignment, ...rest } = config
+      return [region, rest]
+    }))
+  }
+  return settings
+}
+
+export function validatePlan (plan, saved, target, toolId) {
+  const serviceAddress = `service.${target.serviceName}`
+  const volumeAddress = `volume.${target.volume.name}`
+  const set = saved.changeSet
+  if (plan.ok !== true || saved.kind !== 'railway.config.plan' || saved.destructive !== false ||
+      saved.environmentId !== target.environmentId || plan.currentEnvironment?.environmentId !== target.environmentId ||
+      set?.partial !== target.serviceName || !Array.isArray(set.declared) ||
+      !isDeepStrictEqual([...set.declared].sort(), [serviceAddress, volumeAddress]) || !Array.isArray(set.changes)) {
+    throw new Error('Railway no devolvió un plan no destructivo para la parte esperada')
+  }
+  const resources = plan.desiredGraph?.resources
+  const service = resources?.find(resource => resource.type === 'service' && resource.address === serviceAddress)
+  const storage = resources?.find(resource => resource.type === 'volume' && resource.address === volumeAddress)
+  const mounts = Object.values(service?.volumeAttachments ?? {})
+  if (resources?.length !== 2 || !service || storage?.config?.sizeMB !== target.volume.sizeMB ||
+      storage.config.region !== target.volume.region || mounts.length !== 1 || mounts[0].volume !== volumeAddress ||
+      mounts[0].mountPath !== target.volume.mountPath) {
+    throw new Error('El grafo no conserva exactamente el servicio y su volumen montado')
+  }
+
+  const expected = {
+    build: { builder: 'DOCKERFILE', dockerfilePath: `Docker/${toolId}.Dockerfile` },
+    deploy: { startCommand: 'node src/tool-server.js', healthcheckPath: '/health', healthcheckTimeout: 30, restartPolicyType: 'ON_FAILURE' }
+  }
+  for (const change of set.changes) {
+    const { kind, address, field, before, after, severity } = change
+    if (kind !== 'resource.update' || address !== serviceAddress || severity !== 'safe' || !Object.hasOwn(expected, field) ||
+        !after || typeof after !== 'object' || Array.isArray(after) ||
+        (before != null && (typeof before !== 'object' || Array.isArray(before)))) {
+      throw new Error('El plan contiene una operación fuera de los ajustes autorizados del servicio')
+    }
+    const previous = normalizedSettings(field, before)
+    const next = normalizedSettings(field, after)
+    for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+      if (isDeepStrictEqual(previous[key], next[key])) continue
+      if (!Object.hasOwn(expected[field], key) || next[key] !== expected[field][key]) {
+        const known = ['multiRegionConfig', 'numReplicas', 'limitOverride', 'requiredMountPath', 'preDeployCommand', 'cronSchedule']
+        const name = known.includes(key) ? `${field}.${key}` : field
+        throw new Error(`El plan cambiaría un ajuste no previsto de ${name}`)
+      }
+    }
+  }
+  return set.changes.length
+}
+
+async function railwayQuery (query, variables) {
+  const token = process.env.RAILWAY_TOKEN
+  if (!token) throw new Error('Falta el secreto de Railway para esta tool')
+  const response = await fetch('https://backboard.railway.com/graphql/v2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Project-Access-Token': token },
+    body: JSON.stringify({ query, variables }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000)
+  }).catch(() => null)
+  if (!response?.ok) throw new Error('No se pudo consultar el entorno de Railway')
+  const { data, errors } = await response.json()
+  if (!data || errors?.length) throw new Error('Railway rechazó la consulta de inventario')
+  return data
+}
+
+function nodes (connection) {
+  if (connection?.pageInfo?.hasNextPage !== false || !Array.isArray(connection.edges)) {
+    throw new Error('No se pudo verificar el inventario completo del entorno')
+  }
+  return connection.edges.map(edge => edge.node)
+}
+
+async function verifiedTarget (serviceName) {
+  const { projectToken } = await railwayQuery('query { projectToken { projectId environmentId } }')
+  if (!projectToken?.projectId || !projectToken.environmentId) throw new Error('El token no identifica un entorno')
+  const { project, environment } = await railwayQuery(`query ($projectId: String!, $environmentId: String!) {
+    project(id: $projectId) { name }
+    environment(id: $environmentId, projectId: $projectId) {
+      config(decryptVariables: false)
+      serviceInstances(first: 100) {
+        pageInfo { hasNextPage }
+        edges { node { serviceId serviceName railwayConfigFile } }
+      }
+      volumeInstances(first: 100) {
+        pageInfo { hasNextPage }
+        edges { node { serviceId deletedAt isPendingDeletion mountPath sizeMB volume { id name } } }
+      }
+    }
+  }`, projectToken)
+  const services = nodes(environment?.serviceInstances).filter(service => service.serviceName === serviceName)
+  if (!project?.name || services.length !== 1) throw new Error('El entorno no identifica de forma única la tool esperada')
+
+  const [service] = services
+  const volumes = nodes(environment.volumeInstances).filter(volume => volume.serviceId === service.serviceId && !volume.deletedAt)
+  if (volumes.length !== 1 || volumes[0].isPendingDeletion) {
+    throw new Error('La tool no tiene un único volumen activo y estable que se pueda preservar')
+  }
+  const [existing] = volumes
+  const config = typeof environment.config === 'string' ? JSON.parse(environment.config) : environment.config
+  const region = config?.volumes?.[existing.volume?.id]?.region
+  const { mountPath, sizeMB } = existing
+  if (!existing.volume?.name || typeof region !== 'string' || !region || !Number.isFinite(sizeMB) || sizeMB <= 0 ||
+      typeof mountPath !== 'string' || !mountPath.startsWith('/') || mountPath === '/') {
+    throw new Error('No se identificaron el nombre, la región, el tamaño y el montaje del volumen activo')
+  }
+  console.log('Volumen activo identificado para conservar su configuración.')
+  if (service.railwayConfigFile?.trim()) {
+    throw new Error('Railway mantiene una ruta de Config as Code en esta tool. El plan IaC requiere retirar esa ruta en el servicio.')
+  }
+  return { ...projectToken, projectName: project.name, serviceName, volume: { name: existing.volume.name, region, sizeMB, mountPath } }
+}
+
+async function preview (toolId) {
+  const tool = Object.hasOwn(tools, toolId) && tools[toolId]
+  const cli = process.env.TOOL_RAILWAY_CLI
+  if (!tool || !cli) throw new Error('Falta seleccionar CPA o TPP y el CLI fijado')
+  const target = await verifiedTarget(tool.serviceName)
+  const directory = mkdtempSync(join(tmpdir(), 'railway-tool-preview-'))
+  try {
+    const privatePlan = join(directory, 'plan.json')
+    const file = fileURLToPath(new URL(tool.config, configDirectory))
+    let output
+    try {
+      output = execFileSync(cli, ['config', 'plan', '--project', target.projectId, '--environment', target.environmentId,
+        '--file', file, '--json', '--out', privatePlan], {
+        cwd: configDirectory,
+        // The SDK uses `_` to check the version of the binary that invoked it.
+        env: { ...process.env, _: cli, TOOL_RAILWAY_TARGET: JSON.stringify(target) },
+        stdio: ['ignore', 'pipe', 'pipe'], timeout: 240_000, maxBuffer: 16 * 1024 * 1024
+      })
+    } catch (error) {
+      const diagnostic = `${error.stderr ?? ''}\n${error.stdout ?? ''}`
+      if (/already managed by|config file path|migrate cutover/i.test(diagnostic)) {
+        throw new Error('Railway bloqueó el plan por una ruta de Config as Code activa')
+      }
+      if (/already owned|declared.*owned|partial.*ownership/i.test(diagnostic)) throw new Error('Railway detectó un conflicto de propiedad de la parte')
+      if (/failed to .*evaluate|requires Railway CLI|Missing verified Railway target/i.test(diagnostic)) throw new Error('El CLI no pudo evaluar el archivo IaC para el entorno verificado')
+      throw new Error('Railway no pudo completar la vista previa de solo lectura')
+    }
+    const count = validatePlan(JSON.parse(output), JSON.parse(readFileSync(privatePlan, 'utf8')), target, toolId)
+    console.log(`${toolId} · Actualizaciones del servicio: ${count}. Borrados: 0. Cambios de volumen: 0. Otros servicios afectados: 0.`)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    await preview(process.argv[2])
+  } catch (error) {
+    console.error(error instanceof SyntaxError || error instanceof TypeError ? 'Railway devolvió un formato inesperado' : error.message)
+    process.exitCode = 1
+  }
+}
