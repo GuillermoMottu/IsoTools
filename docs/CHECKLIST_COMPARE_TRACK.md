@@ -167,19 +167,18 @@ Después se podrá activar el consumidor con metas/contexto reales y verificar l
 Cada Dockerfile de `Docker/` ahora arranca `src/tool-server.js`, sin levantar otro
 core ni inicializar Postgres. Reutiliza los handlers y la interfaz ya existentes.
 
-El workflow selecciona la configuración de cada tool para su upload, copiando el
-archivo correspondiente a `railway.toml` dentro del runner. Los archivos por servicio son:
+Cada despliegue usa la configuración IaC aplicada en Railway para esa tool.
+Los archivos por servicio son:
 
 | Servicio | Archivo de configuración |
 | --- | --- |
-| compare-planned-vs-actual | `Docker/compare_planned_vs_actual.railway.toml` |
-| track-project-progress | `Docker/track_project_progress.railway.toml` |
+| compare-planned-vs-actual | `.railway/cpa/railway.ts` |
+| track-project-progress | `.railway/tpp/railway.ts` |
 
-El `railway.toml` de raíz del repositorio sigue siendo del core. La copia solo ocurre
-en el runner, para el upload de la tool. Si el servicio remoto tiene un archivo de
-configuración personalizado seleccionado, su dueño debe confirmar que use `railway.toml`
-o el archivo correspondiente de esta tabla. La verificación tras desplegar exige la
-identidad de la tool y SSO abierto, además del HTTP 200.
+El `railway.toml` de raíz del repositorio pertenece al core. Cada job de CPA o TPP
+lo excluye de su archivo de carga con una regla de `.railwayignore` en el runner.
+La verificación tras desplegar exige la identidad de la tool y SSO abierto, además
+del HTTP 200.
 
 Montar un **volumen persistente en `/data`**, una réplica por tool. Variables:
 

@@ -118,7 +118,6 @@ jobs:
       RAILWAY_SERVICE: ${{ vars.COMPARE_PLANNED_VS_ACTUAL_RAILWAY_SERVICE || 'compare-planned-vs-actual' }}
       RAILWAY_DOCKERFILE_PATH: Docker/compare_planned_vs_actual.Dockerfile
       TOOL_PAGE_ID: compare_planned_vs_actual
-      RAILWAY_CONFIG_FILE: Docker/compare_planned_vs_actual.railway.toml
       DEPLOY_REQUESTED: ${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'deploy' }}
       HEALTH_URL: ${{ vars.COMPARE_PLANNED_VS_ACTUAL_HEALTH_URL || '' }}
 
@@ -188,13 +187,12 @@ jobs:
         if: ${{ env.DEPLOY_REQUESTED != 'true' }}
         run: node scripts/inspect_railway_tool.js
 
-      - name: Select tool configuration for this upload
-        if: ${{ env.DEPLOY_REQUESTED == 'true' }}
-        run: cp "$RAILWAY_CONFIG_FILE" railway.toml
-
       - name: Deploy
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
-        run: railway up --service "$RAILWAY_SERVICE" --ci
+        run: |
+          # Use CPA's applied IaC configuration and exclude the core's root config from this upload.
+          printf '\n/railway.toml\n' >> .railwayignore
+          railway up --service "$RAILWAY_SERVICE" --ci
 
       - name: Smoke health
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
@@ -215,7 +213,6 @@ jobs:
       RAILWAY_SERVICE: ${{ vars.TRACK_PROJECT_PROGRESS_RAILWAY_SERVICE || 'track-project-progress' }}
       RAILWAY_DOCKERFILE_PATH: Docker/track_project_progress.Dockerfile
       TOOL_PAGE_ID: track_project_progress
-      RAILWAY_CONFIG_FILE: Docker/track_project_progress.railway.toml
       DEPLOY_REQUESTED: ${{ github.event_name != 'workflow_dispatch' || inputs.mode == 'deploy' }}
       HEALTH_URL: ${{ vars.TRACK_PROJECT_PROGRESS_HEALTH_URL || '' }}
 
@@ -285,13 +282,12 @@ jobs:
         if: ${{ env.DEPLOY_REQUESTED != 'true' }}
         run: node scripts/inspect_railway_tool.js
 
-      - name: Select tool configuration for this upload
-        if: ${{ env.DEPLOY_REQUESTED == 'true' }}
-        run: cp "$RAILWAY_CONFIG_FILE" railway.toml
-
       - name: Deploy
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
-        run: railway up --service "$RAILWAY_SERVICE" --ci
+        run: |
+          # Use TPP's applied IaC configuration and exclude the core's root config from this upload.
+          printf '\n/railway.toml\n' >> .railwayignore
+          railway up --service "$RAILWAY_SERVICE" --ci
 
       - name: Smoke health
         if: ${{ env.DEPLOY_REQUESTED == 'true' }}
