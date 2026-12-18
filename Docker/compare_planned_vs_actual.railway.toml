@@ -4,6 +4,7 @@ dockerfilePath = "Docker/compare_planned_vs_actual.Dockerfile"
 
 [deploy]
 startCommand = "node src/tool-server.js"
+preDeployCommand = ["node scripts/migrate_tool_organizations.js"]
 healthcheckPath = "/health"
 healthcheckTimeout = 30
 numReplicas = 1

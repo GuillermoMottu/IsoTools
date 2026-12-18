@@ -22,9 +22,11 @@ export class AuthConfigurationError extends Error {
 
 // Devuelve null solamente para desarrollo sin configuracion de identidad.
 export function resolveAuthConfig (env = process.env) {
+  const logtoEndpoint = env.LOGTO_ENDPOINT?.trim().replace(/\/+$/, '');
+  const organizationResource = organizationSettings(env).resource;
   env = {
     ...env,
-    OIDC_ISSUER: env.OIDC_ISSUER?.trim() || env.ISSUER_ENDPOINT?.trim(),
+    OIDC_ISSUER: env.OIDC_ISSUER?.trim() || (logtoEndpoint && (logtoEndpoint.endsWith('/oidc') ? logtoEndpoint : `${logtoEndpoint}/oidc`)) || env.ISSUER_ENDPOINT?.trim(),
     OIDC_CLIENT_ID: env.OIDC_CLIENT_ID?.trim() || env.APP_ID?.trim(),
     OIDC_CLIENT_SECRET: env.OIDC_CLIENT_SECRET?.trim() || env.APP_SECRETS?.trim()
   };
@@ -64,7 +66,8 @@ export function resolveAuthConfig (env = process.env) {
     // `roles` no es un scope OIDC estandar, pero es como los proveedores que usamos
     // liberan el claim de roles.
     scopes: env.OIDC_SCOPES?.trim() || 'openid profile email roles',
-    organizationResource: organizationSettings(env).resource?.value ?? undefined,
+    organizationResource: organizationResource?.value ?? undefined,
+    organizationLoginResource: organizationResource?.name === 'LOGTO_API_RESOURCE' ? undefined : organizationResource?.value,
     rolesClaim: env.OIDC_ROLES_CLAIM?.trim() || 'roles',
     roleMappings: parseRoleMap(env.ROLE_MAP),
     sessionSecret,

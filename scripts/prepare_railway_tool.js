@@ -4,6 +4,22 @@ import { railwayJson, inspectConnection, inspectConfiguration } from './inspect_
 import { organizationSettings } from '../src/tool-organization-config.js'
 
 const COOKIES = { compare_planned_vs_actual: 'cpa_session', track_project_progress: 'tpp_session' }
+const ORCA_SERVICES = { compare_planned_vs_actual: 'compare-planned-vs-actual', track_project_progress: 'track-project-progress' }
+const ORCA_ISSUER = 'https://pfwk8f.logto.app/oidc'
+const ORCA_RESOURCE = 'https://orcalabs.mx'
+const ORCA_DATABASE = '${{Postgres.DATABASE_URL}}'
+
+export function configureOrcaOrganization (variables, toolId, service, cli = railwayJson) {
+  if (ORCA_SERVICES[toolId] !== service || variables.RAILWAY_SERVICE_NAME !== service ||
+      variables.RAILWAY_PROJECT_NAME !== 'noble-surprise') throw new Error('unexpected_organization_config_target')
+  if (Object.hasOwn(variables, 'TOOL_DATABASE_URL') && (variables.TOOL_DATABASE_URL === null || variables.TOOL_DATABASE_URL?.trim())) {
+    throw new Error('existing_tool_database_requires_review')
+  }
+  const assignments = { OIDC_ISSUER: ORCA_ISSUER, LOGTO_API_RESOURCE: ORCA_RESOURCE, DATABASE_URL: ORCA_DATABASE }
+  const changed = Object.entries(assignments).filter(([name, value]) => variables[name] !== value)
+  if (changed.length) cli(['variable', 'set', '--service', service, '--skip-deploys', '--json', ...changed.map(([name, value]) => `${name}=${value}`)])
+  return changed.map(([name]) => name)
+}
 
 export function missingRuntimeSecrets (variables, supplied) {
   const missing = {}
@@ -82,6 +98,10 @@ export function runtimePlan (toolId, service, variables, volumeList) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await prepare()
+}
+
+async function prepare () {
   let stage = 'configuration'
   try {
     const service = process.env.RAILWAY_SERVICE
@@ -90,6 +110,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (!/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '')) throw new Error('missing_build_revision')
     stage = 'read_variables'
     const variables = railwayJson(['variable', 'list', '--service', service, '--json'])
+    if (process.argv.includes('--configure-organization')) {
+      stage = 'configure_organization'
+      const configured = configureOrcaOrganization(variables, toolId, service)
+      console.log(JSON.stringify({ tool: toolId, organization_variables_configured: true, updated_variable_names: configured }))
+      return
+    }
     requireOrganizationSettings(variables)
     stage = 'read_volumes'
     const volumeList = railwayJson(['volume', '--service', service, 'list', '--json'])
@@ -120,7 +146,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(JSON.stringify({ tool: toolId, runtime_variables_configured: true, configured_secret_names: configuredSecrets, volume_created: plan.createVolume, existing_volume_preserved: !plan.createVolume, active_consumer_preserved: variables.TOOL_CONSUMER_ENABLED === 'true', consumer_activation_requested: activate, supplied_central_key_verified: keyResult.supplied, central_key_changed: keyResult.changed }))
   } catch (error) {
     // CLI stdout/stderr may contain credentials. Report only known local failure codes.
-    const safe = ['invalid_runtime_configuration', 'sso_configuration_incomplete', 'existing_volume_requires_review', 'existing_state_directory_requires_review', 'invalid_volume_mount', 'missing_railway_token', 'missing_build_revision', 'missing_volume_service_id', 'sealed_central_key_requires_review', 'supplied_central_key_rejected', 'active_consumer_requires_valid_central_key', 'existing_tool_key_requires_review', 'invalid_supplied_runtime_secret', 'missing_logto_audience', 'missing_database_url'].includes(error.message) ? error.message : 'runtime_preparation_failed'
+    const safe = ['invalid_runtime_configuration', 'sso_configuration_incomplete', 'existing_volume_requires_review', 'existing_state_directory_requires_review', 'invalid_volume_mount', 'missing_railway_token', 'missing_build_revision', 'missing_volume_service_id', 'sealed_central_key_requires_review', 'supplied_central_key_rejected', 'active_consumer_requires_valid_central_key', 'existing_tool_key_requires_review', 'invalid_supplied_runtime_secret', 'missing_logto_audience', 'missing_database_url', 'unexpected_organization_config_target', 'existing_tool_database_requires_review'].includes(error.message) ? error.message : 'runtime_preparation_failed'
     console.error(JSON.stringify({ stage, error: error.message === 'consumer_registration_not_ready' ? error.message : safe }))
     process.exitCode = 1
   }

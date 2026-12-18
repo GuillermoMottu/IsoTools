@@ -22,7 +22,7 @@ export async function createToolApp (env = process.env, { organizationStore, ver
   if (!TOOL_CONTRACTS[toolId]) throw new Error('TOOL_PAGE_ID must select compare_planned_vs_actual or track_project_progress')
   const tenantMode = Boolean(authConfig?.organizationResource || verifyOrganization)
   const databaseUrl = organizationSettings(env).database?.value
-  if (env.NODE_ENV === 'production' && !tenantMode) throw new Error('LOGTO_AUDIENCE is required in production')
+  if (env.NODE_ENV === 'production' && !tenantMode) throw new Error('LOGTO_API_RESOURCE is required in production')
   if (tenantMode && !organizationStore && !databaseUrl) throw new Error('DATABASE_URL is required for organization access')
   const store = tenantMode ? organizationStore || connectToolOrganizationStore(databaseUrl, toolNames[toolId]) : null
   const verify = tenantMode ? verifyOrganization || createOrganizationVerifier(authConfig) : null

@@ -1,13 +1,13 @@
 # Aislamiento por empresa en CPA y TPP
 
-CPA y TPP solicitan a Logto un token de acceso para el recurso de la tool y la organización elegida. El navegador lo envía como Bearer. El backend valida firma, emisor, audiencia y vencimiento, exige `organization_id` y obtiene los permisos de los scopes `tool:read` y `tool:write`. Ambos servicios comprueban en PostgreSQL la vigencia de `cpa` o `tpp` antes de abrir la herramienta o responder a su API. El bloqueo de pantalla incluye el enlace a [orcalabs.mx](https://orcalabs.mx).
+CPA y TPP validan la firma, el emisor y el vencimiento del Bearer de Logto. La sesión usa un token de organización con audiencia `urn:logto:organization:<id>`. Ese ID identifica al cliente y, si viene también `organization_id`, ambos deben coincidir. Los tokens con audiencia del recurso API configurado deben incluir `organization_id` y el scope correspondiente. Con un token de organización, la membresía y la suscripción vigente permiten consultar. Las evaluaciones manuales requieren `tool:write`. Ambos servicios comprueban en PostgreSQL la vigencia de `cpa` o `tpp`. El bloqueo de pantalla incluye el enlace a [orcalabs.mx](https://orcalabs.mx).
 
 Los registros del bus y sus evaluaciones se guardan en `tool_organization_records`. La clave es `(organization_id, tool_name, record_id)`. Una organización nueva empieza con historial vacío. Las evaluaciones de escenarios desde la pantalla conservan su comportamiento de cálculo, mientras que el consumidor guarda y publica las entradas del bus. La configuración de negocio queda bajo `organizations.<organization_id>` para que una meta, un plan o un proyecto no se comparta entre empresas. El volumen existente conserva su cursor, sus registros históricos y la cuarentena. La API del cliente solo consulta PostgreSQL. Para recuperar datos históricos, hay que verificar primero su pertenencia en el CORE.
 
 ## Preparación del primer despliegue
 
-1. Configurar `LOGTO_AUDIENCE` por servicio con el identificador exacto del recurso API registrado en Logto (`https://pfwk8f.logto.app/oidc`). Reutilizar el recurso existente si emite tokens con `organization_id` y contiene los permisos `tool:read` y `tool:write` para la herramienta. Para acceso de consulta asignar lectura. Para operaciones asignar lectura y escritura. Cada organización que usa un ERP debe tener su propia credencial M2M de Logto o una API key del CORE ligada a su organización, según el canal de ingesta.
-2. Aplicar [db/tool-organizations.sql](../db/tool-organizations.sql) en el PostgreSQL central. Usar `DATABASE_URL` en cada servicio con acceso de lectura a `subscriptions` y lectura/escritura a `tool_organization_records`. El usuario de estos servicios no necesita permisos para cambiar suscripciones. Reubicar metas y proyectos configurados en el bloque de la organización dueña antes de activar consumidores. Mantener el volumen, el cursor y los identificadores de publicaciones pendientes.
+1. Ejecutar `Deploy ORCA tools to Railway` desde `codex/organizaciones-cpa-tpp` con `mode=configure-organization` y `tool=all`. El workflow configura `OIDC_ISSUER=https://pfwk8f.logto.app/oidc`, `LOGTO_API_RESOURCE=https://orcalabs.mx` y `DATABASE_URL=${{Postgres.DATABASE_URL}}` en los dos servicios de `noble-surprise`. Logto publica las llaves en `https://pfwk8f.logto.app/oidc/jwks`.
+2. El comando previo al despliegue usa la conexión privada de Railway, comprueba que puede consultar `subscriptions` y aplica [db/tool-organizations.sql](../db/tool-organizations.sql) de forma idempotente. Reubicar metas y proyectos configurados en el bloque de la organización dueña antes de activar consumidores. Mantener el volumen, el cursor y los identificadores de publicaciones pendientes.
 3. Coordinar el corte con la rama `codex/organizaciones-core` basada en el CORE oficial. Preparar `ISOTOOLS_CPA_EVENTS_KEY` e `ISOTOOLS_TPP_EVENTS_KEY` para los consumidores internos de confianza, con los permisos del CORE documentados para ese canal. Mantener las credenciales de clientes ligadas a su propia organización. Los primeros contratos pendientes de validar con servicios externos son `PRODUCT_SPEC_UPDATED` de MPS (`ai-iso`) y `MEASUREMENT_BATCH` de IPQ (`tool-vision-followups`), ambos con CQM como consumidor declarado en el CORE.
 4. Desplegar en un ambiente de integración primero. Iniciar sesión con Empresa Dummy (`3751swpd4m1z`) en ambas tools y comprobar el historial vacío. Ingresar un cierre de ventas y un KPI de prueba con identidad de esa organización. Confirmar registros y eventos publicados, consultar desde una segunda organización y probar una suscripción vencida que muestre el enlace de contratación. Ejecutar los casos de Stripe en modo prueba y repetir la tabla de validación antes de la visita del 11 de enero de 2027.
 
@@ -15,11 +15,11 @@ Los registros del bus y sus evaluaciones se guardan en `tool_organization_record
 
 ### Logto (`pfwk8f`)
 
-En **API resources**, reutilizar el recurso de cada tool si ya existe. Para recursos nuevos, usar `https://cpa.orcalabs.mx/api` para CPA y `https://tpp.orcalabs.mx/api` para TPP. Crear `tool:read` y `tool:write` en ambos recursos. En **Organization template → Organization roles**, asociar los permisos de los recursos al rol de operaciones. En **Organizations → Empresa Dummy → Users**, asignar ese rol a `clienteempresadummy` dentro de `3751swpd4m1z`. El acceso de consulta usa `tool:read`. Conservar los callbacks de las aplicaciones web (`https://cpa.orcalabs.mx/auth/callback` y `https://tpp.orcalabs.mx/auth/callback`).
+Usar el recurso existente **Orcalabs_SSO** (`https://orcalabs.mx`). Conservar los callbacks de las aplicaciones web (`https://cpa.orcalabs.mx/auth/callback` y `https://tpp.orcalabs.mx/auth/callback`). Para habilitar evaluaciones manuales con el token de organización, el rol de operaciones de esa organización debe conceder `tool:write`.
 
 ### PostgreSQL y Railway
 
-1. En la base que usa el CORE para `subscriptions` e `industrial_events`, aplicar [db/tool-organizations.sql](../db/tool-organizations.sql). Usar credenciales de servicio con `CONNECT` a esa base, `USAGE` en `public`, `SELECT` en `public.subscriptions` y `SELECT`, `INSERT`, `UPDATE` en `public.tool_organization_records`. El usuario que aplica la migración debe poder crear la tabla. Los usuarios de las tools solo necesitan consultar suscripciones, leer registros y guardar evaluaciones.
+1. La referencia privada debe apuntar a la base que usa el CORE. El usuario de la migración requiere permiso para crear la tabla del historial en `public`. En ejecución, las tools consultan `public.subscriptions` y leen o guardan sus registros en `public.tool_organization_records`.
 2. Verificar que la consulta siguiente devuelve dos filas con `vigente = true`.
 
    ```sql
@@ -31,7 +31,7 @@ En **API resources**, reutilizar el recurso de cada tool si ya existe. Para recu
    ORDER BY tool_name;
    ```
 
-3. En Railway, revisar `LOGTO_AUDIENCE` y `DATABASE_URL` en `compare-planned-vs-actual` y `track-project-progress`. Usar el identificador exacto de Logto y la conexión privada del usuario de servicio. Usar una referencia si la credencial de servicio ya está declarada en el mismo entorno. Si ya se configuraron `LOGTO_TOOL_RESOURCE` o `TOOL_DATABASE_URL`, siguen funcionando y prevalecen para ese servicio. Dejar la aplicación de variables para el workflow coordinado.
+3. En Railway, revisar la configuración en `compare-planned-vs-actual` y `track-project-progress`. Para la licencia se consulta `tool_name = 'cpa'` o `tool_name = 'tpp'`, junto con el ID de organización, el estado `active` y el fin de periodo posterior a `NOW()`.
 
 ### CORE y verificación
 

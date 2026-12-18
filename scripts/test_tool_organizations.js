@@ -26,7 +26,7 @@ let runtime
 const server = createServer((req, res) => runtime.app(req, res))
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const base = `http://127.0.0.1:${server.address().port}`
-Object.assign(process.env, { OIDC_ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: 'fixture-secret', OIDC_REDIRECT_URI: `${base}/auth/callback`, SESSION_SECRET: 'fixture-session-secret-long-enough', LOGTO_AUDIENCE: audience, LOGTO_TOOL_RESOURCE: '' })
+Object.assign(process.env, { OIDC_ISSUER: '', LOGTO_ENDPOINT: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: 'fixture-secret', OIDC_REDIRECT_URI: `${base}/auth/callback`, SESSION_SECRET: 'fixture-session-secret-long-enough', LOGTO_API_RESOURCE: audience })
 const originalFetch = globalThis.fetch
 let authorization, organizations
 
@@ -47,9 +47,9 @@ globalThis.fetch = async (url, options) => {
   if (urlString.endsWith('/jwks')) return Response.json({ keys: [jwk] })
   const params = new URLSearchParams(options.body.toString())
   if (params.get('grant_type') === 'refresh_token') {
-    assert.equal(params.get('resource'), audience)
+    assert.equal(params.get('resource'), null)
     assert.ok(organizations.includes(params.get('organization_id')))
-    return Response.json({ token_type: 'Bearer', access_token: await access(params.get('organization_id')) })
+    return Response.json({ token_type: 'Bearer', access_token: await jwt({}, `urn:logto:organization:${params.get('organization_id')}`) })
   }
   const idToken = await jwt({ organizations, nonce: authorization.searchParams.get('nonce') }, clientId)
   return Response.json({ token_type: 'Bearer', access_token: 'unscoped', id_token: idToken, refresh_token: 'fixture-refresh' })
@@ -60,7 +60,7 @@ async function login (memberships, requested) {
   const start = await fetch(`${base}/auth/login${requested ? `?organization_id=${requested}` : ''}`, { redirect: 'manual' })
   assert.equal(start.status, 302)
   authorization = new URL(start.headers.get('location'))
-  assert.equal(authorization.searchParams.get('resource'), audience)
+  assert.equal(authorization.searchParams.get('resource'), null)
   return fetch(`${base}/auth/callback?code=fixture&state=${authorization.searchParams.get('state')}`, { redirect: 'manual', headers: { cookie: start.headers.getSetCookie()[0].split(';')[0] } })
 }
 
@@ -98,12 +98,17 @@ try {
     const cookies = session.headers.getSetCookie().map(cookie => cookie.split(';')[0]).join('; ')
     assert.equal((await fetch(`${base}/`, { headers: { cookie: cookies } })).status, 200)
     const me = await (await fetch(`${base}/auth/me`, { headers: { cookie: cookies } })).json()
-    assert.equal(me.user.role, 'OperationsManager')
+    assert.equal(me.user.role, 'Auditor')
     assert.ok(me.access_token)
     const read = bearer => fetch(`${base}/api/tool/status`, { headers: bearer ? { authorization: `Bearer ${bearer}` } : { cookie: cookies, 'x-organization-id': orgA } })
     assert.equal((await read()).status, 401)
     assert.equal((await read(await access(undefined))).status, 401)
     assert.equal((await read(await access(orgA, 'https://another.fixture.invalid'))).status, 401)
+    assert.equal((await read(await access(orgA, `urn:logto:organization:${orgB}`))).status, 401)
+    assert.equal((await read(await access(orgA, [`urn:logto:organization:${orgA}`, `urn:logto:organization:${orgB}`]))).status, 401)
+    assert.equal((await read(await access(orgB, `urn:logto:organization:${orgB}`))).status, 200)
+    const run = await fetch(`${base}/api/tool/${tool}/run`, { method: 'POST', headers: { authorization: `Bearer ${me.access_token}` } })
+    assert.equal(run.status, 403)
     assert.equal((await read(await access(orgB, audience, '1s ago'))).status, 401)
     assert.equal((await runtime.consumer.tick()).status, 'ready')
     assert.equal(Object.keys((await (await read(bearerA)).json()).records).length, 1)

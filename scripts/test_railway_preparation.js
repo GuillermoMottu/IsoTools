@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { runtimePlan, configureCentralKey, consumerActivationReady, missingRuntimeSecrets, configureRuntimeSecrets, requireOrganizationSettings } from './prepare_railway_tool.js'
+import { runtimePlan, configureCentralKey, consumerActivationReady, missingRuntimeSecrets, configureRuntimeSecrets, requireOrganizationSettings, configureOrcaOrganization } from './prepare_railway_tool.js'
 import { deploymentConfigurationReady, stateDirectoryIsPersistent } from './inspect_railway_tool.js'
 import { deploymentIsCurrent } from './wait_tool_deployment.js'
 
@@ -18,6 +18,17 @@ assert.equal(consumerActivationReady({ tools: [{ ...registered, kind: 'native' }
 assert.equal(consumerActivationReady({ tools: [{ ...registered, health: { state: 'down' } }] }, tool, activationConnection), false)
 assert.equal(consumerActivationReady({ tools: [registered] }, tool, { ...activationConnection, central_api_key_works: false }), false)
 const service = 'compare-planned-vs-actual'
+const target = { RAILWAY_PROJECT_NAME: 'noble-surprise', RAILWAY_SERVICE_NAME: service }
+const organizationWrites = []
+const variableSet = args => organizationWrites.push(args)
+assert.throws(() => configureOrcaOrganization({ ...target, RAILWAY_PROJECT_NAME: 'another-project' }, tool, service, variableSet), /unexpected_organization_config_target/)
+assert.throws(() => configureOrcaOrganization({ ...target, TOOL_DATABASE_URL: null }, tool, service, variableSet), /existing_tool_database_requires_review/)
+assert.equal(organizationWrites.length, 0)
+assert.deepEqual(configureOrcaOrganization(target, tool, service, variableSet), ['OIDC_ISSUER', 'LOGTO_API_RESOURCE', 'DATABASE_URL'])
+assert.deepEqual(organizationWrites[0], [
+  'variable', 'set', '--service', service, '--skip-deploys', '--json',
+  'OIDC_ISSUER=https://pfwk8f.logto.app/oidc', 'LOGTO_API_RESOURCE=https://orcalabs.mx', 'DATABASE_URL=${{Postgres.DATABASE_URL}}'
+])
 const calls = []
 const variables = { ISOTOOLS_API_KEY: 'old-fixture-key' }
 const cli = (args, input) => { calls.push({ args, input }); return { success: true } }

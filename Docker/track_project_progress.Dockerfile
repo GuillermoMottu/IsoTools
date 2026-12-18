@@ -30,6 +30,8 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --prod --frozen-lockfile
 
 COPY src ./src
+COPY db/tool-organizations.sql ./db/
+COPY scripts/migrate_tool_organizations.js ./scripts/
 COPY --from=web /demo-frontend/dist ./demo-frontend/dist
 
 EXPOSE 3000

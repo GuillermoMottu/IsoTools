@@ -112,7 +112,7 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
     const authorizationUrl = oidc.buildAuthorizationUrl(asConfig, {
       redirect_uri: config.redirectUri,
       scope: verifyOrganization ? [...new Set([...config.scopes.split(/\s+/), 'offline_access', organizationScope, readScope, writeScope])].join(' ') : config.scopes,
-      ...(verifyOrganization ? { resource: config.organizationResource } : {}),
+      ...(config.organizationLoginResource ? { resource: config.organizationLoginResource } : {}),
       code_challenge: codeChallenge,
       code_challenge_method: 'S256',
       state,
@@ -184,7 +184,10 @@ export function createAuthGateway (config, { now = Date.now, logger = entry => c
         return res.type('html').send(`<!doctype html><html lang="es"><meta charset="utf-8"><title>Selecciona tu organización</title><h1>Selecciona tu organización</h1><ul>${choices}</ul></html>`);
       }
       const organizationId = handshake.requestedOrganization || ids[0];
-      const scoped = await oidc.refreshTokenGrant(asConfig, tokens.refresh_token, { resource: config.organizationResource, organization_id: organizationId });
+      const scoped = await oidc.refreshTokenGrant(asConfig, tokens.refresh_token, {
+        organization_id: organizationId,
+        ...(config.organizationLoginResource ? { resource: config.organizationLoginResource } : {})
+      });
       const verified = await verifyOrganization(scoped.access_token);
       if (verified.subject !== claims.sub || verified.organizationId !== organizationId) throw new Error('organization_token_mismatch');
       session.organizationId = verified.organizationId;
